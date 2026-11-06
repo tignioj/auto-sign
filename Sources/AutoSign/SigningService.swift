@@ -78,9 +78,9 @@ enum SigningService {
 
         let refreshMessage: String
         if deviceMissing {
-            refreshMessage = L10n.tr("描述文件未包含 \(device.name)，正在通过 Xcode 注册设备并更新…")
+            refreshMessage = L10n.tr("描述文件未包含 \(device.name)，正在通过原签名团队注册设备并更新…")
         } else if profile.isExpired {
-            refreshMessage = L10n.tr("描述文件已过期，正在通过 Xcode 自动续期…")
+            refreshMessage = L10n.tr("描述文件已过期，正在通过原签名团队自动续期…")
         } else {
             refreshMessage = L10n.tr("正在请求 Apple 重新签发描述文件…")
         }
@@ -92,20 +92,30 @@ enum SigningService {
 
     static func requestProfile(for device: AppleDevice, bundleIdentifier bundleID: String,
                                seed profile: ProvisioningProfile,
+                               preferXcode: Bool = false,
                                statusChanged: @escaping @MainActor @Sendable (String) -> Void) async throws -> URL {
         let operationLock = try SigningOperationLock()
         defer { withExtendedLifetime(operationLock) {} }
-        return try await generateProfile(for: device, bundleIdentifier: bundleID, seed: profile, statusChanged: statusChanged)
+        return try await generateProfile(for: device, bundleIdentifier: bundleID, seed: profile,
+                                         preferXcode: preferXcode, statusChanged: statusChanged)
+    }
+
+    @MainActor
+    static func provisioningAccount(forTeamID teamID: String, preferXcode: Bool = false,
+                                    preferences: UserDefaults = .standard) throws -> IndependentAccountSummary? {
+        if preferXcode { return nil }
+        return try IndependentAccountModel.account(forTeamID: teamID, preferences: preferences)
     }
 
     private static func generateProfile(for device: AppleDevice, bundleIdentifier bundleID: String,
                                         seed profile: ProvisioningProfile,
                                         requireExtendedExpiry: Bool = false,
+                                        preferXcode: Bool = false,
                                         statusChanged: @escaping @MainActor @Sendable (String) -> Void) async throws -> URL {
         guard isValidBundleIdentifier(bundleID), !profile.teamIdentifier.isEmpty else {
             throw AutoSignError.invalidProfile(L10n.tr("应用标识或签名团队无效。"))
         }
-        if IndependentAccountModel.isEnabled {
+        if try await provisioningAccount(forTeamID: profile.teamIdentifier, preferXcode: preferXcode) != nil {
             return try await IndependentProvisioningService.profile(for: device, bundleID: bundleID,
                 original: profile, requireExtendedExpiry: requireExtendedExpiry, statusChanged: statusChanged)
         }
@@ -141,6 +151,9 @@ enum SigningService {
                 ]
             )
             guard result.status == 0 else {
+                if SigningQuotaError.isDeviceLimit(result.output) {
+                    throw AutoSignError.command(SigningQuotaError.message(teamID: profile.teamIdentifier) + "\n" + result.output)
+                }
                 throw AutoSignError.command(XcodeCredentialAccess.provisioningFailure(result.output))
             }
         } beforeRetry: {
@@ -159,7 +172,9 @@ enum SigningService {
                                            requireExtendedExpiry: requireExtendedExpiry)
         let profilesFolder = appSupport.appendingPathComponent("Profiles", isDirectory: true)
         try FileManager.default.createDirectory(at: profilesFolder, withIntermediateDirectories: true)
-        let destination = profilesFolder.appendingPathComponent("\(bundleID).mobileprovision")
+        let name = SHA256.hash(data: Data((profile.teamIdentifier + ":" + bundleID).utf8))
+            .map { String(format: "%02x", $0) }.joined()
+        let destination = profilesFolder.appendingPathComponent("xcode-\(name.prefix(24)).mobileprovision")
         try FileManager.default.copyItemReplacing(generated, to: destination)
         try cacheLease.commit()
         return destination

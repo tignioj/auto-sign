@@ -4,8 +4,58 @@ import CryptoKit
 
 @MainActor
 enum StoreInstallService {
+    enum NewInstallSelection {
+        case independent(ProvisioningProfile)
+        case xcode(String)
+        case profile(URL?)
+
+        var prefersXcode: Bool {
+            switch self {
+            case .independent: false
+            case .xcode, .profile: true
+            }
+        }
+    }
+
+    static func newInstallSelection(preferences: UserDefaults) throws -> NewInstallSelection {
+        if try IndependentAccountModel.selectedAccount(preferences: preferences) != nil {
+            return .independent(try IndependentProvisioningService.seedProfile(preferences: preferences))
+        }
+        if let team = preferences.string(forKey: XcodeSigningTeams.selectedTeamKey), !team.isEmpty {
+            return .xcode(team)
+        }
+        return .profile(preferences.string(forKey: "profilePath").map { URL(fileURLWithPath: $0) })
+    }
+
+    /// An existing installation always wins over the default for new apps.
+    /// Resolve a snapshotted selection, so changing settings during a download
+    /// cannot move that installation to a different team.
+    static func seedProfile(existing: StoreRecord?, records: [StoreRecord], device: AppleDevice,
+                            selection: Result<NewInstallSelection, Error>,
+                            readProfile: (URL) async throws -> ProvisioningProfile = { try await SigningService.readProfile(at: $0) },
+                            xcodeTeams: () async throws -> [XcodeSigningTeam] = { try await XcodeSigningTeams.discover() },
+                            bestInstalledProfile: (AppleDevice) async -> URL? = { await SigningService.bestInstalledProfileURL(for: $0) }) async throws -> ProvisioningProfile {
+        if let existing { return try await readProfile(URL(fileURLWithPath: existing.profilePath)) }
+        switch try selection.get() {
+        case .independent(let seed): return seed
+        case .xcode(let id):
+            guard let team = try await xcodeTeams().first(where: { $0.id == id }) else {
+                throw AutoSignError.command(L10n.tr("所选 Xcode 团队 \(id) 已不可用，请在签名设置刷新并重新选择；不会改用其他账号。"))
+            }
+            return team.seedProfile
+        case .profile(let selected):
+            let url: URL
+            if let selected, FileManager.default.fileExists(atPath: selected.path) { url = selected }
+            else if let record = records.first(where: { $0.app.deviceUDID == device.udid }) { url = URL(fileURLWithPath: record.profilePath) }
+            else if let installed = await bestInstalledProfile(device) { url = installed }
+            else { throw AutoSignError.invalidProfile(L10n.tr("请先在 Mac AutoSign 选择签名账号和团队，或选择描述文件。")) }
+            return try await readProfile(url)
+        }
+    }
+
     static func install(_ input: StoreInstallRequest, version: SourceAppVersion, preferences: UserDefaults, updating record: StoreRecord? = nil,
                         statusChanged: @escaping @MainActor @Sendable (String) -> Void) async throws -> Date {
+        let selection = Result { try newInstallSelection(preferences: preferences) }
         let available = try await DeviceService.connectedDevices(excluding: DeviceRemovalStore.removedUDIDs(from: preferences))
         guard let device = available.first(where: { $0.udid == input.deviceUDID && $0.isReadyForInstallation }) else {
             throw AutoSignError.command(L10n.tr("设备不可用。请解锁设备，检查 Wi-Fi、USB 配对及开发者模式。"))
@@ -28,24 +78,14 @@ enum StoreInstallService {
             }
             existing = record
         } else { existing = await existingRecord(sourceID: input.bundleIdentifier, deviceUDID: input.deviceUDID, records: records) }
-        let seed: ProvisioningProfile
-        if existing == nil && preferences.bool(forKey: IndependentAccountModel.enabledKey) {
-            seed = try IndependentProvisioningService.seedProfile()
-        } else {
-            let profileURL: URL
-            if let existing { profileURL = URL(fileURLWithPath: existing.profilePath) }
-            else if let path = preferences.string(forKey: "profilePath"), FileManager.default.fileExists(atPath: path) {
-                profileURL = URL(fileURLWithPath: path)
-            } else if let record = records.first { profileURL = URL(fileURLWithPath: record.profilePath) }
-            else if let installed = await SigningService.bestInstalledProfileURL(for: device) { profileURL = installed }
-            else { throw AutoSignError.invalidProfile(L10n.tr("请先在 Mac AutoSign 选择签名证书和描述文件，或安装一次应用以配置签名团队。")) }
-            seed = try await SigningService.readProfile(at: profileURL)
-        }
+        let seed = try await seedProfile(existing: existing, records: records, device: device, selection: selection)
         if let team = existing?.teamIdentifier, team != seed.teamIdentifier {
             throw AutoSignError.invalidProfile(L10n.tr("签名团队与原应用不一致，已停止覆盖安装。"))
         }
         let targetID = existing?.app.bundleIdentifier ?? newBundleIdentifier(sourceID: input.bundleIdentifier, seed: seed)
-        let renewedURL = try await SigningService.requestProfile(for: device, bundleIdentifier: targetID, seed: seed, statusChanged: statusChanged)
+        let preferXcode = try existing == nil && selection.get().prefersXcode
+        let renewedURL = try await SigningService.requestProfile(for: device, bundleIdentifier: targetID, seed: seed,
+            preferXcode: preferXcode, statusChanged: statusChanged)
         let renewed = try await SigningService.readProfile(at: renewedURL)
         guard renewed.teamIdentifier == seed.teamIdentifier else {
             throw AutoSignError.invalidProfile(L10n.tr("新描述文件的签名团队与原应用不一致，已停止覆盖安装。"))

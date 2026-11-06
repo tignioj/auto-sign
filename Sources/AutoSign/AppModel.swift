@@ -29,6 +29,11 @@ final class AppModel: ObservableObject {
     static let selectedDevicePreferenceKey = "installationDeviceUDID"
 
     @Published var accountStatus = AccountStatus()
+    @Published private(set) var xcodeTeams: [XcodeSigningTeam] = []
+    @Published private(set) var selectedXcodeTeamID: String
+    @Published private(set) var xcodeTeamsError: String?
+    @Published private(set) var xcodeTeamAliases: [String: String]
+    static let xcodeTeamAliasesKey = "xcodeSigningTeamAliases"
     @Published var renewalStatuses: [RefreshStatus] = []
     @Published var appRenewalStatuses: [String: [AppRenewalStatus]] = [:]
     @Published var renewalLibraryError: String?
@@ -37,6 +42,13 @@ final class AppModel: ObservableObject {
 
     func refreshDashboard() async {
         accountStatus = await AccountStatus.inspect()
+        do {
+            xcodeTeams = try await XcodeSigningTeams.discover()
+            xcodeTeamsError = nil
+        } catch {
+            xcodeTeams = []
+            xcodeTeamsError = error.localizedDescription
+        }
         autoRefreshEnabled = BackgroundRefreshManager.isInstalled
         lastBackgroundStatus = BackgroundRefreshManager.lastStatus
         nextBackgroundCheck = (preferences.object(forKey: "backgroundCheckStarted") as? Date)?.addingTimeInterval(RefreshStatusStore.interval)
@@ -102,6 +114,40 @@ final class AppModel: ObservableObject {
     var isBusy: Bool { stage.isRunning || pairingDeviceID != nil || isRefreshing }
     var canManageDevices: Bool { !isBusy && !sourceLibrary.isBusy && !isChangingAutoRefresh }
     var completedAppCount: Int { operationItems.filter { $0.state == .completed }.count }
+    var hasNewInstallSigningConfiguration: Bool {
+        if (try? IndependentAccountModel.selectedAccount(preferences: preferences)) != nil { return true }
+        if !selectedXcodeTeamID.isEmpty { return xcodeTeams.contains { $0.id == selectedXcodeTeamID } }
+        return profileURL != nil
+    }
+    var newInstallSigningDescription: String {
+        if let account = try? IndependentAccountModel.selectedAccount(preferences: preferences) {
+            return "AutoSign · \(account.email)"
+        }
+        if !selectedXcodeTeamID.isEmpty {
+            if let team = xcodeTeams.first(where: { $0.id == selectedXcodeTeamID }) {
+                return "Xcode · \(displayName(for: team)) · \(team.id)"
+            }
+            return L10n.tr("所选 Xcode 团队 \(selectedXcodeTeamID) 不可用，请刷新签名设置")
+        }
+        return profileURL?.lastPathComponent ?? L10n.tr("首次安装前，请先选择签名账号或描述文件")
+    }
+
+    func selectXcodeTeam(_ id: String) {
+        guard !isBusy, id.isEmpty || xcodeTeams.contains(where: { $0.id == id }) else { return }
+        selectedXcodeTeamID = id
+        preferences.set(id, forKey: XcodeSigningTeams.selectedTeamKey)
+    }
+
+    func displayName(for team: XcodeSigningTeam) -> String {
+        SigningAccountChoice.normalizedAlias(xcodeTeamAliases[team.id] ?? "") ?? team.name
+    }
+
+    func setXcodeTeamAlias(_ value: String, for id: String) {
+        guard !isBusy, XcodeSigningTeams.isValidTeamID(id) else { return }
+        xcodeTeamAliases[id] = SigningAccountChoice.normalizedAlias(value)
+        preferences.set(xcodeTeamAliases, forKey: Self.xcodeTeamAliasesKey)
+    }
+
     var canInstall: Bool {
         selectedDevice?.isReadyForInstallation == true && !selectedApps.isEmpty
             && selectedApps.allSatisfy { selection in
@@ -110,7 +156,7 @@ final class AppModel: ObservableObject {
                         && source.catalog.apps.contains { $0.id == selection.id && $0.latestVersion != nil }
                 }
             }
-            && (preferences.bool(forKey: IndependentAccountModel.enabledKey) || profileURL != nil || !managedApps.isEmpty)
+            && (hasNewInstallSigningConfiguration || selectedApps.allSatisfy { managedApps[$0.id] != nil })
             && !isBusy && !sourceLibrary.isBusy
     }
     var canRefreshApps: Bool {
@@ -120,10 +166,14 @@ final class AppModel: ObservableObject {
     }
 
     init(performInitialRefresh: Bool = true, preferences: UserDefaults = .standard,
-         sourceLibrary: SourceLibraryModel? = nil, dependencies: DeviceAppBatch.Dependencies = .init()) {
+         sourceLibrary: SourceLibraryModel? = nil, dependencies: DeviceAppBatch.Dependencies = .init(),
+         initialXcodeTeams: [XcodeSigningTeam] = []) {
         self.preferences = preferences
         self.sourceLibrary = sourceLibrary ?? .shared
         self.dependencies = dependencies
+        xcodeTeams = initialXcodeTeams
+        selectedXcodeTeamID = preferences.string(forKey: XcodeSigningTeams.selectedTeamKey) ?? ""
+        xcodeTeamAliases = preferences.dictionary(forKey: Self.xcodeTeamAliasesKey) as? [String: String] ?? [:]
         removedDevices = DeviceRemovalStore.load(from: preferences)
         if let path = preferences.string(forKey: "profilePath"), FileManager.default.fileExists(atPath: path) {
             profileURL = URL(fileURLWithPath: path)

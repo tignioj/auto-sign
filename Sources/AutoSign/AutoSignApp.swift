@@ -56,7 +56,8 @@ private struct BackgroundTaskView: View {
                 NSApplication.shared.windows.forEach { $0.orderOut(nil) }
                 switch mode {
                 case .verifyIndependentAccount:
-                    await IndependentAccountDiagnostics.run()
+                    await IndependentAccountDiagnostics.run(includeRegisteredDevices:
+                        ProcessInfo.processInfo.arguments.contains("--include-registered-devices"))
                 case .backgroundRefresh:
                     if LocalNetworkPreparation.isPrepared() {
                         await BackgroundRefreshCoordinator.run()

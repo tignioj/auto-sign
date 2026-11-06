@@ -1,71 +1,189 @@
 import AutoSignLocalization
 import SwiftUI
 
+/// Account management stays in a sheet; selecting a signing identity belongs to
+/// the account list. Adding or reauthenticating here never changes that choice.
 struct IndependentAccountView: View {
     @Environment(\.locale) private var locale
-    @ObservedObject private var account = IndependentAccountModel.shared
-    @State private var email = ""
+    @Environment(\.dismiss) private var dismiss
+    @ObservedObject private var account: IndependentAccountModel
+    let initialEmail: String
+    let isOperationBusy: Bool
+    @State private var email: String
     @State private var password = ""
     @State private var verificationCode = ""
+    @State private var showStatus = false
+    @State private var showAuthenticationSettings = false
     @State private var anisetteServer = UserDefaults.standard.string(forKey: WindowsAnisetteProvider.serverKey) ?? ""
 
+    init(initialEmail: String = "", isOperationBusy: Bool = false, account: IndependentAccountModel = .shared) {
+        self.initialEmail = initialEmail
+        self.isOperationBusy = isOperationBusy
+        self.account = account
+        _email = State(initialValue: initialEmail)
+    }
+
+    private var isBusy: Bool { isOperationBusy || account.isBusy }
+    private var isAdding: Bool {
+        !account.accounts.contains { $0.id == AppleAccountStore.normalizedEmail(initialEmail) }
+    }
+    private var canSubmit: Bool {
+        !isBusy && !email.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !password.isEmpty
+    }
+    private var validVerificationCode: Bool {
+        let code = verificationCode.trimmingCharacters(in: .whitespacesAndNewlines)
+        return code.count == 6 && code.allSatisfy(\.isNumber)
+    }
+
     var body: some View {
-        // Recompute String-based translations when the app language changes.
         let _ = locale
-        AppCard(title: L10n.tr("AutoSign 独立 Apple 账号"), symbol: "person.badge.key.fill") {
-            VStack(alignment: .leading, spacing: 12) {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text(L10n.tr("设备认证服务")).font(.subheadline.weight(.medium))
-                    Text(WindowsAnisetteProvider.configuredURL.map { L10n.tr("当前：") + ($0.host ?? $0.absoluteString) } ?? L10n.tr("当前：本机设备认证"))
-                        .font(.caption).foregroundStyle(.secondary)
-                    Text(L10n.tr("Apple 当前可能拒绝本机认证并返回 -80045。可填写自己托管的 Windows Anisette v3 服务。服务会接收独立生成的设备身份与认证资料；Apple 账号、密码、验证码和签名私钥只在本机与 Apple 之间使用。"))
-                        .font(.caption).foregroundStyle(.secondary)
-                    HStack {
-                        TextField(L10n.tr("自托管服务地址"), text: $anisetteServer).autocorrectionDisabled()
-                        Button(L10n.tr("启用此服务")) { account.configureWindowsAnisette(anisetteServer) }
-                        Button(L10n.tr("使用本机认证")) { account.configureWindowsAnisette(nil) }
-                    }.disabled(account.isBusy || account.summary != nil)
-                    if account.summary != nil {
-                        Text(L10n.tr("退出独立账号后可更换设备认证服务。")).font(.caption).foregroundStyle(.secondary)
-                    }
-                    Divider()
+        VStack(alignment: .leading, spacing: 20) {
+            HStack(alignment: .top, spacing: 14) {
+                Image(systemName: isAdding ? "person.crop.circle.badge.plus" : "person.badge.key.fill")
+                    .font(.system(size: 28)).foregroundStyle(.cyan)
+                    .frame(width: 44, height: 44)
+                    .background(.cyan.opacity(0.10), in: RoundedRectangle(cornerRadius: 12))
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(isAdding ? L10n.tr("添加 Apple 账号") : L10n.tr("重新登录"))
+                        .font(.title2.weight(.semibold))
+                    Text(L10n.tr("在 AutoSign 登录后，此账号可用于 Mac 锁屏时续签。"))
+                        .font(.callout).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-                if let summary = account.summary {
-                    Text(summary.name + " · " + summary.email).font(.headline)
-                    Picker(L10n.tr("签名团队"), selection: $account.selectedTeamID) {
-                        ForEach(summary.teams) { team in
-                            Text(team.name + (team.isFree ? L10n.tr("（免费账号）") : "")).tag(team.id)
+            }
+            Divider()
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 18) {
+                        credentialsForm
+                        if account.needsVerification { verificationForm.id("verification") }
+                        if showStatus || account.isBusy {
+                            HStack(alignment: .top, spacing: 8) {
+                                if account.isBusy { ProgressView().controlSize(.small) }
+                                Text(L10n.stored(account.status)).font(.callout)
+                                    .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                            }
                         }
-                    }.disabled(account.isBusy)
-                    Text(L10n.tr("续签始终沿用每个应用原有的团队、应用标识和证书。")).font(.caption).foregroundStyle(.secondary)
+                        authenticationSettings
+                        Label(L10n.tr("密码和会话保存在此 Mac 的登录钥匙串。"), systemImage: "lock.shield")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    .padding(.trailing, 4)
                 }
-                TextField(L10n.tr("Apple 账号（电子邮件）"), text: $email).textContentType(.username)
-                    .autocorrectionDisabled().disabled(account.isBusy)
-                SecureField(L10n.tr("Apple 账号密码"), text: $password).textContentType(.password).disabled(account.isBusy)
+                .frame(height: account.needsVerification ? 400 : (showAuthenticationSettings ? 360 : 230))
+                .onChange(of: account.needsVerification) { _, required in
+                    if required { withAnimation { proxy.scrollTo("verification", anchor: .center) } }
+                }
+            }
+            Divider()
+            HStack {
+                Button(L10n.tr("关闭")) { password = ""; dismiss() }
+                    .keyboardShortcut(.cancelAction).disabled(isBusy)
+                Spacer()
+                if !account.needsVerification {
+                    Button(isAdding ? L10n.tr("登录并添加账号") : L10n.tr("重新登录"), action: signIn)
+                        .buttonStyle(.borderedProminent)
+                        .keyboardShortcut(.defaultAction).disabled(!canSubmit)
+                }
+            }
+        }
+        .padding(28)
+        .frame(width: 540)
+        .interactiveDismissDisabled(account.isBusy)
+        .onDisappear { password = ""; verificationCode = "" }
+    }
+
+    private var credentialsForm: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(L10n.tr("Apple 账号（电子邮件）")).font(.callout.weight(.medium))
+                if isAdding {
+                    TextField("name@example.com", text: $email)
+                        .textContentType(.username).autocorrectionDisabled()
+                        .textFieldStyle(.roundedBorder).disabled(isBusy)
+                } else {
+                    Text(initialEmail).font(.body).textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 4)
+                }
+            }
+            VStack(alignment: .leading, spacing: 6) {
+                Text(L10n.tr("Apple 账号密码")).font(.callout.weight(.medium))
+                SecureField(L10n.tr("Apple 账号密码"), text: $password)
+                    .textContentType(.password).textFieldStyle(.roundedBorder).disabled(isBusy)
+                    .onSubmit { if canSubmit { signIn() } }
+            }
+            Text(L10n.tr("登录后，可在账号列表中选择用于新安装。"))
+                .font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    private var verificationForm: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Label(L10n.tr("输入 Apple 验证码"), systemImage: "checkmark.shield")
+                .font(.callout.weight(.semibold))
+            Text(L10n.tr("查看受信任设备或短信中的六位验证码。"))
+                .font(.caption).foregroundStyle(.secondary)
+            HStack {
+                TextField(L10n.tr("六位 Apple 验证码"), text: $verificationCode)
+                    .textFieldStyle(.roundedBorder).frame(maxWidth: 160)
+                    .onSubmit { if validVerificationCode { submitVerification() } }
+                Button(L10n.tr("验证"), action: submitVerification)
+                    .buttonStyle(.borderedProminent).disabled(!validVerificationCode)
+                Button(L10n.tr("取消验证")) { verificationCode = ""; account.cancelVerification() }
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.cyan.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
+    }
+
+    private var authenticationSettings: some View {
+        DisclosureGroup(L10n.tr("设备认证服务（高级）"), isExpanded: $showAuthenticationSettings) {
+            VStack(alignment: .leading, spacing: 10) {
+                Text(WindowsAnisetteProvider.configuredURL.map { L10n.tr("当前：") + ($0.host ?? $0.absoluteString) }
+                    ?? L10n.tr("当前：本机设备认证"))
+                    .font(.caption).foregroundStyle(.secondary)
+                Text(L10n.tr("仅在登录失败或需要自托管认证服务时配置。"))
+                    .font(.caption).foregroundStyle(.secondary)
+                TextField(L10n.tr("自托管服务地址"), text: $anisetteServer)
+                    .textFieldStyle(.roundedBorder).autocorrectionDisabled()
+                    .disabled(isBusy || !account.accounts.isEmpty)
                 HStack {
-                    Button(account.summary == nil ? L10n.tr("登录并启用独立续签") : L10n.tr("重新登录")) {
-                        let submittedPassword = password
-                        password = ""
-                        Task { await account.signIn(email: email, password: submittedPassword) }
-                    }.disabled(account.isBusy || email.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || password.isEmpty)
-                    if account.summary != nil {
-                        Button(L10n.tr("退出独立账号")) { account.signOut() }.disabled(account.isBusy)
+                    Button(L10n.tr("启用此服务")) {
+                        showStatus = true
+                        account.configureWindowsAnisette(anisetteServer)
                     }
-                    if account.isBusy { ProgressView().controlSize(.small) }
-                }
-                if account.needsVerification {
-                    HStack {
-                        TextField(L10n.tr("六位 Apple 验证码"), text: $verificationCode).frame(maxWidth: 180)
-                            .onSubmit { account.submitVerification(verificationCode); verificationCode = "" }
-                        Button(L10n.tr("验证")) { account.submitVerification(verificationCode); verificationCode = "" }
-                        Button(L10n.tr("取消")) { account.cancelVerification() }
+                    Button(L10n.tr("使用本机认证")) {
+                        showStatus = true
+                        account.configureWindowsAnisette(nil)
                     }
                 }
-                Text(L10n.stored(account.status)).font(.callout).textSelection(.enabled)
-                Text(L10n.tr("支持免费 Apple 账号。密码、会话和设备认证资料加密保存在系统登录钥匙串，由 AutoSign 的代码签名限制访问。重启后先登录 Mac，并保持登录钥匙串解锁；屏幕可以锁定。自动锁屏设置保留。"))
+                .disabled(isBusy || !account.accounts.isEmpty)
+                if !account.accounts.isEmpty {
+                    Text(L10n.tr("退出所有独立账号后可更换设备认证服务。"))
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                Text(L10n.tr("服务会接收设备认证资料；账号密码和验证码只发送给 Apple。"))
                     .font(.caption).foregroundStyle(.secondary)
             }
-            .onAppear { if email.isEmpty { email = account.summary?.email ?? "" } }
+            .padding(.top, 10)
         }
+        .font(.callout)
+    }
+
+    private func signIn() {
+        let submittedPassword = password
+        password = ""
+        showStatus = true
+        Task {
+            if await account.signIn(email: email, password: submittedPassword, selectForNewInstall: false) {
+                dismiss()
+            }
+        }
+    }
+
+    private func submitVerification() {
+        account.submitVerification(verificationCode)
+        verificationCode = ""
     }
 }

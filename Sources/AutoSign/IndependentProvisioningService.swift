@@ -8,8 +8,10 @@ import Security
 enum IndependentProvisioningService {
     static func profile(for device: AppleDevice, bundleID: String, original: ProvisioningProfile,
                         requireExtendedExpiry: Bool,
+                        preferences: UserDefaults = .standard,
                         statusChanged: @escaping @MainActor @Sendable (String) -> Void) async throws -> URL {
-        guard let credentials = try AppleAccountStore.load() else { throw IndependentAccountError.signInRequired }
+        guard let owner = try IndependentAccountModel.account(forTeamID: original.teamIdentifier, preferences: preferences),
+              let credentials = try AppleAccountStore.load(email: owner.email) else { throw IndependentAccountError.signInRequired }
         if let provider = credentials.authenticationProvider, provider != LocalAnisetteProvider.providerID {
             throw IndependentAccountError.providerChanged
         }
@@ -42,15 +44,20 @@ enum IndependentProvisioningService {
         guard let team = teams.first(where: { $0.identifier == original.teamIdentifier }) else {
             throw IndependentAccountError.teamMismatch
         }
-        statusChanged(L10n.tr("正在通过 AutoSign 独立账号为 \(bundleID) 签发描述文件…"))
+        statusChanged(L10n.tr("正在通过独立账号 \(owner.email) 为 \(bundleID) 签发描述文件…"))
         let api = ALTAppleAPI.shared
         let type: ALTDeviceType = device.kind == .iPad ? .ipad : .iphone
         let registered: [ALTDevice] = try await AltAppleBridge.value {
             api.fetchDevices(for: team, types: [.iphone, .ipad], session: session, completionHandler: $0)
         }
         if !registered.contains(where: { $0.identifier.caseInsensitiveCompare(device.udid) == .orderedSame }) {
-            let _: ALTDevice = try await AltAppleBridge.value {
-                api.registerDevice(name: device.name, identifier: device.udid, type: type, team: team, session: session, completionHandler: $0)
+            do {
+                let _: ALTDevice = try await AltAppleBridge.value {
+                    api.registerDevice(name: device.name, identifier: device.udid, type: type, team: team, session: session, completionHandler: $0)
+                }
+            } catch {
+                guard IndependentAccountModel.appleErrorCode(error) == 5405 else { throw error }
+                throw AutoSignError.command(SigningQuotaError.message(teamID: original.teamIdentifier))
             }
         }
         // Reuse all existing certificates; never revoke another tool's identity.
@@ -126,10 +133,8 @@ enum IndependentProvisioningService {
         return account
     }
 
-    static func seedProfile() throws -> ProvisioningProfile {
-        let account = IndependentAccountModel.shared
-        guard IndependentAccountModel.isEnabled,
-              let team = account.summary?.teams.first(where: { $0.id == account.selectedTeamID }) else {
+    static func seedProfile(preferences: UserDefaults = .standard) throws -> ProvisioningProfile {
+        guard let team = try IndependentAccountModel.selectedTeam(preferences: preferences) else {
             throw IndependentAccountError.signInRequired
         }
         return ProvisioningProfile(name: L10n.tr("AutoSign 独立账号"), uuid: "native-seed", expirationDate: .distantPast,

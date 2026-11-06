@@ -37,7 +37,7 @@ enum AppPage: String, CaseIterable, Identifiable {
         case .devices: L10n.tr("连接、配对并选择本次操作的目标设备。")
         case .renewal: L10n.tr("管理后台续签，查看各设备应用的签名有效期。")
         case .connection: L10n.tr("连接 AutoSign Store，在手机上安装和续签应用。")
-        case .signing: L10n.tr("登录 Apple 账号，管理签名团队、证书与描述文件。")
+        case .signing: L10n.tr("选择新应用使用的账号，管理已保存的登录。")
         case .help: L10n.tr("从首次安装到无线续签，按需查看操作说明。")
         }
     }
