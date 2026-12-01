@@ -7,14 +7,15 @@ import SystemConfiguration
 
 @MainActor
 final class StoreServer: ObservableObject {
-    typealias ProgressHandler = @MainActor @Sendable (String) -> Void
-    typealias UploadedIPAInstaller = @MainActor (URL, String, UserDefaults, @escaping ProgressHandler) async throws -> Date
+    typealias ProgressHandler = @MainActor @Sendable (String, SourceDownloadProgress?) -> Void
+    typealias SourceInstaller = @MainActor @Sendable (StoreInstallRequest, SourceAppVersion, @escaping ProgressHandler) async throws -> Date
+    typealias UploadedIPAInstaller = @MainActor (URL, String, UserDefaults, @escaping @MainActor @Sendable (String) -> Void) async throws -> Date
     static let shared = StoreServer(sourceLibrary: .shared)
     static let port: UInt16 = 8091
     @Published private(set) var isEnabled = false
     @Published private(set) var status = L10n.tr("局域网服务已关闭")
     @Published private var workerBusy = false
-    var isBusy: Bool { workerBusy || uploadingConnection != nil }
+    var isBusy: Bool { workerBusy || uploadingConnection != nil || sourceLibrary.isPerformingDeviceOperation }
     @Published private(set) var token = ""
     private var listener: NWListener?
     private var connections: [UUID: StoreHTTPConnection] = [:]
@@ -26,7 +27,7 @@ final class StoreServer: ObservableObject {
     private var lastDeviceCheck = Date.distantPast
     private let devicesProvider: @Sendable () async throws -> [AppleDevice]
     private let sourceLibrary: SourceLibraryModel
-    private let installExecutor: (@MainActor @Sendable (StoreInstallRequest, SourceAppVersion, @escaping @MainActor @Sendable (String) -> Void) async throws -> Date)?
+    private let installExecutor: SourceInstaller?
     private let uploadedIPAInstaller: UploadedIPAInstaller
     private let preferences: UserDefaults
     private let jobsDirectory: URL?
@@ -34,7 +35,7 @@ final class StoreServer: ObservableObject {
 
     init(preferences: UserDefaults = .standard, jobsDirectory: URL? = nil, sourceLibrary: SourceLibraryModel? = nil,
          devicesProvider: @escaping @Sendable () async throws -> [AppleDevice] = { try await DeviceService.connectedDevices() },
-         installExecutor: (@MainActor @Sendable (StoreInstallRequest, SourceAppVersion, @escaping @MainActor @Sendable (String) -> Void) async throws -> Date)? = nil,
+         installExecutor: SourceInstaller? = nil,
          uploadedIPAInstaller: @escaping UploadedIPAInstaller = StoreInstallService.installUploadedIPA,
          recordsProvider: @escaping @MainActor () throws -> [StoreRecord] = { try StoreLibrary.records() }) {
         self.sourceLibrary = sourceLibrary ?? SourceLibraryModel(preferences: preferences)
@@ -335,7 +336,9 @@ final class StoreServer: ObservableObject {
             state: .queued, items: [item], createdAt: Date(), updatedAt: Date(), uploadedIPA: contents)
         return try enqueueInstall(job, startingMessage: L10n.tr("正在解包并检查 IPA…")) { [self] progress in
             defer { withExtendedLifetime(upload) {} }
-            let expiration = try await uploadedIPAInstaller(upload.fileURL, deviceUDID, preferences, progress)
+            let expiration = try await uploadedIPAInstaller(upload.fileURL, deviceUDID, preferences) { message in
+                progress(message, nil)
+            }
             return (L10n.tr("已安装，可在“我的应用”续签"), expiration)
         }
     }
@@ -353,8 +356,8 @@ final class StoreServer: ObservableObject {
             do {
                 try requireActiveDevice(job.deviceUDID)
                 try update(job.id, index: 0, state: .running, message: startingMessage)
-                let (message, expiration) = try await install { [weak self] message in
-                    self?.updateProgress(job.id, index: 0, message: message)
+                let (message, expiration) = try await install { [weak self] message, download in
+                    self?.updateProgress(job.id, index: 0, message: message, download: download)
                 }
                 try update(job.id, index: 0, state: .completed, message: message, expiration: expiration)
             } catch {
@@ -422,8 +425,8 @@ final class StoreServer: ObservableObject {
                 }
                 let input = StoreInstallRequest(requestID: requestID,
                     deviceUDID: record.app.deviceUDID, sourceURL: target.sourceURL, bundleIdentifier: target.bundleIdentifier)
-                let progress: @MainActor @Sendable (String) -> Void = { [weak self] message in
-                    self?.updateProgress(jobID, index: index, message: message)
+                let progress: ProgressHandler = { [weak self] message, download in
+                    self?.updateProgress(jobID, index: index, message: message, download: download)
                 }
                 let expiration: Date
                 try requireActiveDevice(input.deviceUDID)
@@ -470,8 +473,8 @@ final class StoreServer: ObservableObject {
         }
     }
 
-    private func updateProgress(_ jobID: String, index: Int, message: String) {
-        do { try update(jobID, index: index, state: .running, message: message) }
+    private func updateProgress(_ jobID: String, index: Int, message: String, download: SourceDownloadProgress? = nil) {
+        do { try update(jobID, index: index, state: .running, message: message, download: download) }
         catch { status = L10n.tr("进度写入失败：\(error.localizedDescription)") }
     }
 
@@ -483,19 +486,24 @@ final class StoreServer: ObservableObject {
         for item in jobs[index].items.indices where !jobs[index].items[item].state.isTerminal {
             jobs[index].items[item].state = .failed
             jobs[index].items[item].message = message
+            jobs[index].items[item].downloadProgress = nil
         }
         try? persistJobs()
     }
 
-    private func update(_ id: String, index: Int, state: RefreshState, message: String, expiration: Date? = nil) throws {
+    private func update(_ id: String, index: Int, state: RefreshState, message: String,
+                        download: SourceDownloadProgress? = nil, expiration: Date? = nil) throws {
         guard let job = jobs.firstIndex(where: { $0.id == id }) else { throw AutoSignError.command(L10n.tr("任务记录丢失。")) }
+        // Persist phase changes for recovery. Polling clients read intermediate bytes from memory.
+        let checkpoint = download == nil || jobs[job].items[index].downloadProgress == nil
         jobs[job].items[index].state = state
         jobs[job].items[index].message = message
+        jobs[job].items[index].downloadProgress = download
         jobs[job].items[index].expiration = expiration
         let complete = jobs[job].items.allSatisfy { $0.state.isTerminal }
         jobs[job].state = complete ? (jobs[job].items.contains { $0.state == .failed } ? .failed : .completed) : .running
         jobs[job].updatedAt = Date()
-        try persistJobs()
+        if checkpoint { try persistJobs() }
     }
 
     private func persistJobs() throws {

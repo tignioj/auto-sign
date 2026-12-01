@@ -75,7 +75,7 @@ private final class InstallHarness {
         server = StoreServer(preferences: preferences, jobsDirectory: folder, sourceLibrary: library,
             devicesProvider: { [installDevice] }, installExecutor: { [weak self] _, version, progress in
                 self?.versions.append(version.version)
-                progress("正在签名测试应用…")
+                progress("正在签名测试应用…", nil)
                 if failInstall { throw AutoSignError.command("test install failed") }
                 return Date(timeIntervalSince1970: 2_000_000)
             })
@@ -147,7 +147,7 @@ private final class InstallHarness {
     let server = StoreServer(preferences: harness.preferences, jobsDirectory: harness.folder, sourceLibrary: library,
         devicesProvider: { [installDevice] }, installExecutor: { [weak harness] _, version, progress in
             harness?.versions.append(version.version)
-            progress("正在安装…")
+            progress("正在安装…", nil)
             return Date(timeIntervalSince1970: 2_000_000)
         })
     harness.server = server
@@ -182,6 +182,40 @@ private final class InstallHarness {
     #expect(result.items[0].expiration == nil)
     let persisted = try StoreJSON.decoder().decode([RefreshJob].self, from: Data(contentsOf: harness.folder.appendingPathComponent("jobs.json")))
     #expect(persisted.first?.state == .failed)
+}
+
+@Test @MainActor func sourceInstallPublishesLiveBytesUntilVerification() async throws {
+    let harness = try InstallHarness()
+    defer { harness.close() }
+    let input = StoreInstallRequest(requestID: UUID().uuidString, deviceUDID: "phone",
+        sourceURL: "https://source.test/apps.json", bundleIdentifier: "com.example.demo")
+    _ = try await harness.library.fetchAndSaveSource(input.sourceURL)
+    harness.server = StoreServer(preferences: harness.preferences, jobsDirectory: harness.folder, sourceLibrary: harness.library,
+        devicesProvider: { [installDevice] }, installExecutor: { [weak harness] _, _, progress in
+            let harness = try #require(harness)
+            let file = harness.folder.appendingPathComponent("jobs.json")
+            progress("Waiting for bytes", .init(receivedBytes: 0, totalBytes: nil))
+            let checkpoint = try Data(contentsOf: file)
+            let stored = try #require(StoreJSON.decoder().decode([RefreshJob].self, from: checkpoint).first)
+            #expect(stored.items[0].downloadProgress?.receivedBytes == 0)
+            #expect(StoreJobPlanner.recoverInterrupted([stored])[0].items[0].downloadProgress == nil)
+            let sample = SourceDownloadProgress(receivedBytes: 21, totalBytes: 42)
+            progress("21 / 42 bytes", sample)
+            let endpoint = "/v1/jobs/\(stored.id)"
+            let live = try StoreJSON.decoder().decode(RefreshJob.self, from: await harness.call(endpoint).body)
+            #expect(live.items[0].message == "21 / 42 bytes")
+            #expect(live.items[0].downloadProgress == sample)
+            #expect(try Data(contentsOf: file) == checkpoint)
+            progress("Verifying", nil)
+            let verifying = try StoreJSON.decoder().decode(RefreshJob.self, from: await harness.call(endpoint).body)
+            #expect(verifying.items[0].message == "Verifying")
+            #expect(verifying.items[0].downloadProgress == nil)
+            return Date()
+        }, recordsProvider: { [] })
+    let accepted = try await harness.server.submitInstall(input)
+    let finished = try await harness.waitForJob(accepted.id)
+    #expect(finished.state == .completed)
+    #expect(finished.items[0].downloadProgress == nil)
 }
 
 @Test @MainActor func newSourceAppsGetStableDistinctTeamScopedIdentifiers() {
@@ -308,4 +342,30 @@ private final class InstallHarness {
     #expect(finished.items.first?.expiration == Date(timeIntervalSince1970: 2_000_000))
     #expect(installations == 1)
     #expect(try !FileManager.default.fileExists(atPath: #require(installedFile).path))
+}
+
+@Test @MainActor func desktopDeviceReservationBlocksPhoneInstallAndRefresh() async throws {
+    let harness = try InstallHarness()
+    defer { harness.close() }
+    let library = harness.library
+    let source = try await library.fetchAndSaveSource("https://source.test/apps.json")
+    harness.server = StoreServer(preferences: harness.preferences, jobsDirectory: harness.folder, sourceLibrary: library,
+        devicesProvider: {
+            // A desktop install can start while a phone's device-discovery request is suspended.
+            #expect(await library.beginDeviceOperation())
+            return [installDevice]
+        }, installExecutor: { _, _, _ in
+            Issue.record("Phone install started while the Mac was using the device")
+            return Date()
+        }, recordsProvider: { [] })
+    defer { library.endDeviceOperation() }
+    let install = StoreInstallRequest(requestID: UUID().uuidString, deviceUDID: "phone",
+                                     sourceURL: source.id, bundleIdentifier: "com.example.demo")
+    let installResponse = await harness.call("/v1/install", method: "POST", body: try StoreJSON.encoder().encode(install))
+    #expect(installResponse.status == 409)
+    #expect(library.isPerformingDeviceOperation)
+    #expect(!FileManager.default.fileExists(atPath: harness.folder.appendingPathComponent("jobs.json").path))
+    let refresh = RefreshRequest(requestID: UUID().uuidString, deviceUDID: "phone", appIDs: [install.bundleIdentifier])
+    let refreshResponse = await harness.call("/v1/refresh", method: "POST", body: try StoreJSON.encoder().encode(refresh))
+    #expect(refreshResponse.status == 409)
 }

@@ -105,7 +105,7 @@
 "不支持的 RemoteXPC 响应类型：{0}。" = "Unsupported RemoteXPC response type: {0}.";
 "不支持的 RemoteXPC 填充帧。" = "Unsupported RemoteXPC padding frame.";
 "不支持的 RemoteXPC 请求数据类型。" = "Unsupported RemoteXPC request data type.";
-"为一台设备选择应用，批量安装或续签。" = "Select apps for a device to install or refresh in a batch.";
+"从本地 IPA 或应用源安装到所选设备。" = "Install a local IPA or an app from a source on the selected device.";
 "为已安装的应用自动续签" = "Automatically refresh installed apps";
 "为此设备安装应用" = "Install Apps on This Device";
 "从首次安装到无线续签，按需查看操作说明。" = "Find instructions for first installation and wireless refresh.";
@@ -591,3 +591,12 @@
 "已安装，可在“我的应用”续签" = "Installed. You can refresh its signature in My Apps.";
 "请使用二进制 IPA 请求。" = "Send the IPA as application/octet-stream.";
 "无法保存上传的 IPA。" = "The Mac could not save the uploaded IPA.";
+"正在下载 IPA：{0} / {1}（{2}%）" = "Downloading IPA: {0} / {1} ({2}%)";
+"正在下载 IPA：已接收 {0}" = "Downloading IPA: {0} received";
+"正在校验 IPA…" = "Verifying IPA…";
+"安装方式" = "Installation Method";
+"选择 IPA…" = "Choose IPA…";
+"安装 IPA" = "Install IPA";
+"尚未选择 IPA" = "No IPA selected";
+"请选择已就绪的目标设备。" = "Select a device that is ready for installation.";
+"正在准备本地 IPA…" = "Preparing the local IPA…";

@@ -1,8 +1,8 @@
 # AutoSign
 
-AutoSign 是一个原生 macOS 图形工具，用自己的 Apple 开发者身份，为应用源中的 `.ipa` 重新签名并安装到自己的 iPhone 或 iPad。支持跨源批量安装、按设备和应用自动续签，以及通过 [AutoSign Store](https://github.com/tignioj/auto-sign-store) 手机客户端安装、更新和刷新签名。
+AutoSign 是一个原生 macOS 图形工具，用自己的 Apple 开发者身份，为本地或应用源中的 `.ipa` 重新签名并安装到自己的 iPhone 或 iPad。支持跨源批量安装、按设备和应用自动续签，以及通过 [AutoSign Store](https://github.com/tignioj/auto-sign-store) 手机客户端安装、更新和刷新签名。
 
-当前源码版本为 **1.12.0（build 23）**。安装和续签由 Mac 完成，手机端无需输入 Apple ID 或保存签名证书。支持简体中文 / English 即时切换，界面及后台续签提示跟随所选语言。已完成的真机验证及其范围见[描述文件续签真机验证](docs/profile-refresh-verification.md)。
+当前源码版本为 **1.14.0（build 30）**。安装和续签由 Mac 完成，手机端无需输入 Apple ID 或保存签名证书。支持简体中文 / English 即时切换，界面及后台续签提示跟随所选语言。已完成的真机验证及其范围见[描述文件续签真机验证](docs/profile-refresh-verification.md)。
 
 ## 使用前准备
 
@@ -73,7 +73,7 @@ AutoSign 支持 **简体中文 / English**，默认跟随系统语言；其他�
 
 | 页面 | 内容 |
 | --- | --- |
-| 安装应用 | 选择目标设备、浏览源中的应用、多选安装或续签、查看本次处理结果 |
+| 安装应用 | 选择目标设备、安装本地 IPA、从应用源多选安装或续签、查看本次处理结果 |
 | 应用源 | 添加、刷新、移除订阅，跳转浏览源中的应用 |
 | 设备管理 | 按 iPhone / iPad 浏览设备、选择设备、移除与恢复设备、USB 配对与开发者模式提示 |
 | 自动续签 | 后台任务和启动验证开关、各设备应用的到期时间与续签记录 |
@@ -112,6 +112,12 @@ Mac 1.6.0 起，如果 MobileDevice 无法发现已配对的无线设备，会�
 - 免费 Apple ID / Personal Team：保持 Xcode 账号登录、Mac 联网，并确保设备已解锁、信任此 Mac。AutoSign 会请 Xcode 自动注册设备。
 - 付费开发者账号：如果自动注册失败，可在 Apple Developer 的 **Certificates, Identifiers & Profiles → Devices** 中添加 UDID，再重新生成并下载 Development 或 Ad Hoc 描述文件。
 
+## 从 Mac 安装本地 IPA
+
+在 Mac 的 **安装应用** 页确认目标设备。在 **本地 IPA** 中点击 **选择 IPA…**，选中 Mac 上的 `.ipa` 文件，再点击 **安装 IPA**。
+
+首次安装使用当前的签名设置。如果 AutoSign 已在这台设备上管理该应用，覆盖安装会沿用原 Bundle ID 和签名团队。安装成功后，AutoSign 会把原始 IPA 保存到该设备的应用库，供后续续签使用。
+
 ## 从应用源安装
 
 打开侧边栏的“应用源”，粘贴 AltStore / SideStore 格式的 JSON 源地址并点击 **添加源**。安装页没有源时，也可点击 **添加应用源** 跳转到此页面。也可以点击 **添加 Kazumi 源** 使用以下地址：
@@ -130,7 +136,7 @@ https://raw.githubusercontent.com/tignioj/auto-sign-store/source/apps.json
 
 “安装应用”页按源直接展开所有已订阅的应用，无需切换下拉框。可以跨源搜索应用名称或 Bundle ID，查看最新版本、包大小、iOS 版本要求和更新说明，同时显示当前设备的受管理安装版本与签名到期时间。勾选多个应用，或点击 **全选当前列表** 选择搜索结果中的应用；同一 Bundle ID 只选择一次，搜索后已选应用会保留在本次操作列表中。确认目标设备和签名设置后，点击 **安装所选应用**。已安装应用可使用同一份选择点击 **续签所选应用**。
 
-源地址和上次获取的列表会保存在本机；打开界面或点击 **刷新源** 可检查更新。最新版本遵循 [AltStore 的版本顺序规则](https://faq.altstore.io/developers/updating-apps)，使用 `versions` 数组的第一项，也兼容旧源的顶层 `version` / `downloadURL` 字段。当前不会按设备系统版本自动改选历史版本，安装前请核对列表显示的系统要求。刷新失败时保留上次列表，下载前必须成功重新获取源。
+源地址和上次获取的列表会保存在本机；打开界面或点击 **刷新源** 可检查更新。下载时，Mac 安装页显示已接收的数据量，已知总大小时也会显示百分比。最新版本遵循 [AltStore 的版本顺序规则](https://faq.altstore.io/developers/updating-apps)，使用 `versions` 数组的第一项，也兼容旧源的顶层 `version` / `downloadURL` 字段。当前不会按设备系统版本自动改选历史版本，安装前请核对列表显示的系统要求。刷新失败时保留上次列表，下载前必须成功重新获取源。
 
 安装时的临时 IPA 下载到 `~/Library/Application Support/AutoSign/Downloads/`，处理后清理；成功安装的原始 IPA 和描述文件会按设备、应用独立保存在应用库中，供手动与后台续签使用。切换设备或应用选择不影响其他应用的续签。手机端的版本升级见下方“源更新检测与一键更新”。移除源仅移除订阅记录，已保存的应用续签资产会保留。
 
@@ -180,6 +186,7 @@ macOS 没有通用的本地网络授权查询 API；这里通过短暂发布和�
 
 | 功能 | Mac AutoSign | AutoSign Store |
 | --- | --- | --- |
+| 手机显示源下载进度条 | 1.14.0 | 1.5.1 |
 | 从手机“文件”安装本地 IPA | 1.13.0 | 1.5.0 |
 | 手机源管理与安装 | 1.3.0 | 1.1.0 |
 | 源更新检测与一键更新 | 1.4.0 | 1.2.0 |

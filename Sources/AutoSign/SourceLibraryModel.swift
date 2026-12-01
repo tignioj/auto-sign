@@ -174,7 +174,9 @@ final class SourceLibraryModel: ObservableObject {
             downloadMessage = L10n.tr("正在下载 \(app.name) \(latest.displayVersion)…")
             let directory = try BackgroundRefreshManager.applicationSupportURL()
                 .appendingPathComponent("Downloads", isDirectory: true)
-            let url = try await service.download(latest, to: directory)
+            let url = try await service.download(latest, to: directory) { [self] progress in
+                downloadMessage = progress?.description ?? L10n.tr("正在校验 IPA…")
+            }
             downloadMessage = L10n.tr("已下载 \(app.name) \(latest.displayVersion)，可在下方签名并安装。")
             return url
         }
@@ -191,8 +193,12 @@ final class SourceLibraryModel: ObservableObject {
 
     func cancelDownload() { downloadTask?.cancel() }
 
-    func beginDeviceOperation() -> Bool {
-        guard !isBusy else { return false }
+    func canBeginDeviceOperation(requiresIdleCatalog: Bool = true) -> Bool {
+        !isDownloading && !isPerformingDeviceOperation && (!requiresIdleCatalog || !isRefreshing)
+    }
+
+    func beginDeviceOperation(requiresIdleCatalog: Bool = true) -> Bool {
+        guard canBeginDeviceOperation(requiresIdleCatalog: requiresIdleCatalog) else { return false }
         isPerformingDeviceOperation = true
         return true
     }

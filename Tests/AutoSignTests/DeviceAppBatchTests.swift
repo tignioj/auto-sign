@@ -1,4 +1,5 @@
 import AutoSignLocalization
+import Combine
 import Foundation
 import Testing
 @testable import AutoSign
@@ -107,11 +108,13 @@ private func batchSession() -> URLSession {
     defer { session.invalidateAndCancel() }
     let library = SourceLibraryModel(preferences: preferences, service: AppSourceService(session: session))
     var calls: [StoreInstallRequest] = []
+    let partial = SourceDownloadProgress(receivedBytes: 128, totalBytes: 512)
     let model = AppModel(performInitialRefresh: false, preferences: preferences, sourceLibrary: library,
         dependencies: .init(records: { [] }, install: { input, version, _, progress in
             calls.append(input)
             #expect(version.version == "2.0") // Ignore the cached 1.0 release.
-            progress("安装中")
+            progress("下载中", partial)
+            progress("安装中", nil)
             if input.bundleIdentifier == "app.one" { throw AutoSignError.command("模拟失败") }
             return Date().addingTimeInterval(7 * 86_400)
         }))
@@ -119,6 +122,11 @@ private func batchSession() -> URLSession {
     model.selectDevice(batchDevice("phone"))
     model.profileURL = URL(fileURLWithPath: "/fixture/seed.mobileprovision")
     for app in source.catalog.apps.prefix(2) { model.toggleApp(app, in: source) }
+    var runningItems: [RefreshItem] = []
+    let observation = model.$operationItems.sink { items in
+        runningItems.append(contentsOf: items.filter { $0.state == .running })
+    }
+    defer { observation.cancel() }
     let task = try #require(model.perform(.install))
     #expect(model.stage.isRunning)
     #expect(library.isPerformingDeviceOperation)
@@ -131,6 +139,9 @@ private func batchSession() -> URLSession {
     #expect(calls.map(\.deviceUDID) == ["phone", "phone"])
     #expect(calls.map(\.bundleIdentifier) == ["app.one", "app.two"])
     #expect(Set(calls.map(\.requestID)).count == 2)
+    #expect(runningItems.filter { $0.downloadProgress?.fractionCompleted == 0.25 }.map(\.id) == ["app.one", "app.two"])
+    #expect(runningItems.filter { $0.message == "安装中" }.allSatisfy { $0.downloadProgress == nil })
+    #expect(model.operationItems.allSatisfy { $0.downloadProgress == nil })
     #expect(model.operationItems.map(\.state) == [.failed, .completed])
     #expect(model.completedAppCount == 1)
     #expect(!library.isBusy)
@@ -260,4 +271,186 @@ private func batchSession() -> URLSession {
     #expect(!library.isBusy)
     try library.removeSource(source.id)
     #expect(library.sources.isEmpty)
+}
+
+@Test @MainActor func localIPAInstallUsesSelectedDeviceWithoutSourceAndPublishesResult() async throws {
+    let suite = "AutoSignTests.LocalIPA.\(UUID().uuidString)"
+    let preferences = try #require(UserDefaults(suiteName: suite))
+    defer { preferences.removePersistentDomain(forName: suite) }
+    DeviceSelectionStore.save(["previous-device"], to: preferences)
+    preferences.set("target-phone", forKey: AppModel.selectedDevicePreferenceKey)
+    let library = SourceLibraryModel(preferences: preferences)
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let selectedIPA = folder.appendingPathComponent("本地 Demo.IPA")
+    let packageData = Data("local installation fixture".utf8)
+    try packageData.write(to: selectedIPA)
+    let expiration = Date().addingTimeInterval(7 * 86_400)
+    var calls = 0
+    var stagedIPA: URL?
+    let storeBusy = CurrentValueSubject<Bool, Never>(false)
+    let model = AppModel(performInitialRefresh: false, preferences: preferences, sourceLibrary: library,
+        dependencies: .init(records: { [] }, installLocalIPA: { ipa, udid, settings, statusChanged in
+            calls += 1
+            stagedIPA = ipa
+            let stagedData = try Data(contentsOf: ipa)
+            #expect(stagedData == packageData)
+            #expect(udid == "target-phone")
+            #expect(settings === preferences)
+            statusChanged("Signing local fixture")
+            return expiration
+        }), isStoreBusy: { storeBusy.value })
+    #expect(library.sources.isEmpty)
+    #expect(model.installLocalIPA(at: selectedIPA) == nil)
+    model.updateDevices([batchDevice("other"), batchDevice("target-phone", ready: false)])
+    #expect(!model.canInstallLocalIPA)
+    model.updateDevices([batchDevice("other"), batchDevice("target-phone")])
+    model.profileURL = URL(fileURLWithPath: "/fixture/signing.mobileprovision")
+    #expect(library.beginDeviceOperation())
+    #expect(model.installLocalIPA(at: selectedIPA) == nil)
+    library.endDeviceOperation()
+    storeBusy.send(true)
+    #expect(model.installLocalIPA(at: selectedIPA) == nil)
+    storeBusy.send(false)
+    #expect(model.canInstallLocalIPA)
+    var sawSigning = false
+    let observation = model.$operationItems.sink { items in
+        if items.contains(where: { $0.state == .running && $0.message == "Signing local fixture" }) {
+            sawSigning = true
+        }
+    }
+    defer { observation.cancel() }
+    let task = try #require(model.installLocalIPA(at: selectedIPA))
+    #expect(model.isBusy && library.isPerformingDeviceOperation)
+    #expect(model.installLocalIPA(at: selectedIPA) == nil)
+    model.selectDevice(batchDevice("other"))
+    #expect(model.selectedDevice?.udid == "target-phone")
+    await task.value
+    #expect(calls == 1 && sawSigning)
+    let staged = try #require(stagedIPA)
+    #expect(staged != selectedIPA && !FileManager.default.fileExists(atPath: staged.path))
+    #expect(model.stage == .finished)
+    #expect(model.operationItems.map(\.state) == [.completed])
+    #expect(model.operationItems.first?.expiration == expiration)
+    #expect(model.operationItems.first?.name == selectedIPA.lastPathComponent)
+    #expect(DeviceSelectionStore.load(from: preferences) == ["previous-device", "target-phone"])
+    #expect(!library.isBusy && model.canInstallLocalIPA)
+    #expect(try Data(contentsOf: selectedIPA) == packageData)
+}
+
+@Test @MainActor func localIPAInstallFailurePreservesSourceSelectionAndRenewalTargets() async throws {
+    let suite = "AutoSignTests.FailedLocalIPA.\(UUID().uuidString)"
+    let preferences = try #require(UserDefaults(suiteName: suite))
+    defer { preferences.removePersistentDomain(forName: suite) }
+    let source = try batchSource()
+    try AppSourceStore.save([source], to: preferences)
+    DeviceSelectionStore.save(["previous-device"], to: preferences)
+    preferences.set("phone", forKey: AppModel.selectedDevicePreferenceKey)
+    let library = SourceLibraryModel(preferences: preferences)
+    var stagedIPA: URL?
+    let model = AppModel(performInitialRefresh: false, preferences: preferences, sourceLibrary: library,
+        dependencies: .init(records: { [] }, installLocalIPA: { ipa, _, _, _ in
+            stagedIPA = ipa
+            throw AutoSignError.invalidIPA("Damaged fixture archive")
+        }))
+    model.updateDevices([batchDevice("phone")])
+    model.profileURL = URL(fileURLWithPath: "/fixture/signing.mobileprovision")
+    model.toggleApp(source.catalog.apps[0], in: source)
+    let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".ipa")
+    try Data("invalid input".utf8).write(to: file)
+    defer { try? FileManager.default.removeItem(at: file) }
+    #expect(model.canInstall)
+    let task = try #require(model.installLocalIPA(at: file))
+    #expect(model.perform(.install) == nil)
+    await task.value
+    let staged = try #require(stagedIPA)
+    #expect(!FileManager.default.fileExists(atPath: staged.path))
+    #expect(model.operationItems.map(\.state) == [.failed])
+    #expect(model.operationItems.first?.message.contains("Damaged fixture archive") == true)
+    #expect(model.operationItems.first?.expiration == nil)
+    #expect(model.selectedApps.map(\.id) == [source.catalog.apps[0].id])
+    #expect(DeviceSelectionStore.load(from: preferences) == ["previous-device"])
+    #expect(!library.isBusy && model.canInstallLocalIPA && model.canInstall)
+    #expect(FileManager.default.fileExists(atPath: file.path))
+}
+
+@Test(arguments: ["OpenWrt.ipk", "directory.ipa"])
+@MainActor func localIPARejectsUnsupportedInputBeforeSigning(_ filename: String) async throws {
+    let suite = "AutoSignTests.LocalIPAType.\(UUID().uuidString)"
+    let preferences = try #require(UserDefaults(suiteName: suite))
+    defer { preferences.removePersistentDomain(forName: suite) }
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let input = folder.appendingPathComponent(filename)
+    if input.pathExtension == "ipk" {
+        try Data("unsupported package".utf8).write(to: input)
+    } else {
+        try FileManager.default.createDirectory(at: input, withIntermediateDirectories: false)
+    }
+    let result = await DeviceAppBatch.installLocalIPA(at: input,
+        item: RefreshItem(id: "input", name: filename, state: .queued, message: ""), on: batchDevice("phone"),
+        preferences: preferences, dependencies: .init(records: { [] }, installLocalIPA: { _, _, _, _ in
+            Issue.record("Signing started for unsupported input")
+            return Date()
+        }), itemChanged: { _ in })
+    #expect(result.state == .failed && result.expiration == nil)
+    #expect(FileManager.default.fileExists(atPath: input.path))
+}
+
+@Test func localIPAWithRewrittenBundleIDKeepsExistingSourceForUpdates() {
+    let record = batchRecord("one")
+    let installedID = record.app.bundleIdentifier
+    #expect(StoreLibrary.sourceBundleIdentifier(for: installedID, sourceURL: nil, existing: record) == "app.one")
+    #expect(StoreLibrary.sourceBundleIdentifier(for: "app.one", sourceURL: nil, existing: record) == "app.one")
+    #expect(StoreLibrary.sourceBundleIdentifier(for: installedID, sourceURL: nil, existing: nil) == installedID)
+    #expect(StoreLibrary.sourceBundleIdentifier(for: installedID, sourceURL: "https://batch.test/latest.json",
+                                               existing: record) == installedID)
+}
+
+private final class PendingCatalogProtocol: URLProtocol, @unchecked Sendable {
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    // Keep this request pending until the test cancels the refresh.
+    override func startLoading() {}
+    override func stopLoading() {}
+}
+
+@Test @MainActor func localIPAInstallsWhileCatalogRefreshRemainsPending() async throws {
+    let suite = "AutoSignTests.PendingCatalog.\(UUID().uuidString)"
+    let preferences = try #require(UserDefaults(suiteName: suite))
+    defer { preferences.removePersistentDomain(forName: suite) }
+    let source = try batchSource()
+    try AppSourceStore.save([source], to: preferences)
+    let configuration = URLSessionConfiguration.ephemeral
+    configuration.protocolClasses = [PendingCatalogProtocol.self]
+    let session = URLSession(configuration: configuration)
+    defer { session.invalidateAndCancel() }
+    let library = SourceLibraryModel(preferences: preferences, service: AppSourceService(session: session))
+    let model = AppModel(performInitialRefresh: false, preferences: preferences, sourceLibrary: library,
+        dependencies: .init(records: { [] }, originalID: { _ in nil }, installLocalIPA: { _, _, _, _ in
+            #expect(library.isRefreshing && library.isPerformingDeviceOperation)
+            return Date()
+        }))
+    model.updateDevices([batchDevice("phone")])
+    model.profileURL = URL(fileURLWithPath: "/fixture/signing.mobileprovision")
+    model.toggleApp(source.catalog.apps[0], in: source)
+    #expect(model.canInstall)
+    let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".ipa")
+    defer { try? FileManager.default.removeItem(at: file) }
+    try Data("local fixture".utf8).write(to: file)
+
+    let refresh = Task { await library.refreshSources() }
+    defer { refresh.cancel() }
+    for await refreshing in library.$isRefreshing.values where refreshing { break }
+    #expect(model.perform(.install) == nil)
+    let install = try #require(model.installLocalIPA(at: file))
+    await install.value
+    #expect(model.operationItems.map(\.state) == [.completed])
+    #expect(library.isRefreshing && !library.isPerformingDeviceOperation)
+    #expect(model.perform(.install) == nil)
+    refresh.cancel()
+    await refresh.value
+    #expect(model.canInstall)
 }

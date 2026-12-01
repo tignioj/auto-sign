@@ -25,7 +25,7 @@ struct AutoSignApp: App {
             exit(EXIT_FAILURE)
         }
         launchMode = mode
-        _model = StateObject(wrappedValue: AppModel(performInitialRefresh: false))
+        _model = StateObject(wrappedValue: AppModel(performInitialRefresh: false, isStoreBusy: { StoreServer.shared.isBusy }))
     }
 
     var body: some Scene {

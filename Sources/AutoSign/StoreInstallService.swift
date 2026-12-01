@@ -5,11 +5,18 @@ import CryptoKit
 @MainActor
 enum StoreInstallService {
     static func install(_ input: StoreInstallRequest, version: SourceAppVersion, preferences: UserDefaults, updating record: StoreRecord? = nil,
-                        statusChanged: @escaping @MainActor @Sendable (String) -> Void) async throws -> Date {
+                        statusChanged: @escaping @MainActor @Sendable (String, SourceDownloadProgress?) -> Void) async throws -> Date {
+        statusChanged(L10n.tr("正在连接设备…"), nil)
         let device = try await installationDevice(input.deviceUDID, preferences: preferences)
-        statusChanged(L10n.tr("正在下载 IPA \(version.displayVersion)…"))
         let directory = try BackgroundRefreshManager.applicationSupportURL().appendingPathComponent("Downloads", isDirectory: true)
-        let ipa = try await AppSourceService().download(version, to: directory)
+        let ipa = try await AppSourceService().download(version, to: directory) { progress in
+            if let progress {
+                let message = "\(version.displayVersion) · \(progress.description)"
+                statusChanged(message, progress)
+            } else {
+                statusChanged(L10n.tr("正在校验 IPA…"), nil)
+            }
+        }
         defer { try? FileManager.default.removeItem(at: ipa.deletingLastPathComponent()) }
         let metadata = try await AppSourceService.packageMetadata(at: ipa)
         guard metadata.bundleIdentifier == input.bundleIdentifier else {
@@ -18,7 +25,7 @@ enum StoreInstallService {
         try validateRelease(metadata, version: version)
         return try await installPackage(ipa, bundleIdentifier: metadata.bundleIdentifier, device: device,
                                         preferences: preferences, sourceURL: input.sourceURL,
-                                        updating: record, statusChanged: statusChanged)
+                                        updating: record) { message in statusChanged(message, nil) }
     }
 
     static func installUploadedIPA(at ipa: URL, deviceUDID: String, preferences: UserDefaults,
@@ -78,7 +85,8 @@ enum StoreInstallService {
                                                     preferredID: existing?.identityID ?? preferences.string(forKey: "identityID")) else {
             throw AutoSignError.invalidProfile(L10n.tr("找不到此签名团队的有效证书，请在 Mac 检查签名账号与本机证书。"))
         }
-        let signed = ipa.deletingLastPathComponent().appendingPathComponent("signed.ipa")
+        let signed = ipa.deletingLastPathComponent().appendingPathComponent("signed-\(UUID().uuidString).ipa")
+        defer { try? FileManager.default.removeItem(at: signed) }
         _ = try await SigningService.signAndInstall(ipa: ipa, profileURL: renewedURL, identity: identity,
             device: device, outputIPA: signed, expectedBundleIdentifier: bundleIdentifier,
             installedBundleIdentifier: targetID, sourceURL: sourceURL

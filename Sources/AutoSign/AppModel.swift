@@ -26,6 +26,7 @@ final class AppModel: ObservableObject {
     let sourceLibrary: SourceLibraryModel
     private let preferences: UserDefaults
     private let dependencies: DeviceAppBatch.Dependencies
+    private let isStoreBusy: @MainActor () -> Bool
     static let selectedDevicePreferenceKey = "installationDeviceUDID"
 
     @Published var accountStatus = AccountStatus()
@@ -102,8 +103,15 @@ final class AppModel: ObservableObject {
     var isBusy: Bool { stage.isRunning || pairingDeviceID != nil || isRefreshing }
     var canManageDevices: Bool { !isBusy && !sourceLibrary.isBusy && !isChangingAutoRefresh }
     var completedAppCount: Int { operationItems.filter { $0.state == .completed }.count }
+    private func canStartDeviceOperation(requiresIdleCatalog: Bool = true) -> Bool {
+        selectedDevice?.isReadyForInstallation == true && !isBusy && !isStoreBusy()
+            && sourceLibrary.canBeginDeviceOperation(requiresIdleCatalog: requiresIdleCatalog)
+    }
+
+    var canInstallLocalIPA: Bool { canStartDeviceOperation(requiresIdleCatalog: false) }
+
     var canInstall: Bool {
-        selectedDevice?.isReadyForInstallation == true && !selectedApps.isEmpty
+        canStartDeviceOperation() && !selectedApps.isEmpty
             && selectedApps.allSatisfy { selection in
                 sourceLibrary.sources.contains { source in
                     source.id == selection.sourceURL
@@ -111,19 +119,19 @@ final class AppModel: ObservableObject {
                 }
             }
             && (preferences.bool(forKey: IndependentAccountModel.enabledKey) || profileURL != nil || !managedApps.isEmpty)
-            && !isBusy && !sourceLibrary.isBusy
     }
     var canRefreshApps: Bool {
-        selectedDevice?.isReadyForInstallation == true && !selectedApps.isEmpty
+        canStartDeviceOperation() && !selectedApps.isEmpty
             && selectedApps.allSatisfy { managedApps[$0.id] != nil }
-            && !isBusy && !sourceLibrary.isBusy
     }
 
     init(performInitialRefresh: Bool = true, preferences: UserDefaults = .standard,
-         sourceLibrary: SourceLibraryModel? = nil, dependencies: DeviceAppBatch.Dependencies = .init()) {
+         sourceLibrary: SourceLibraryModel? = nil, dependencies: DeviceAppBatch.Dependencies = .init(),
+         isStoreBusy: @escaping @MainActor () -> Bool = { false }) {
         self.preferences = preferences
         self.sourceLibrary = sourceLibrary ?? .shared
         self.dependencies = dependencies
+        self.isStoreBusy = isStoreBusy
         removedDevices = DeviceRemovalStore.load(from: preferences)
         if let path = preferences.string(forKey: "profilePath"), FileManager.default.fileExists(atPath: path) {
             profileURL = URL(fileURLWithPath: path)
@@ -343,22 +351,42 @@ final class AppModel: ObservableObject {
 
     @discardableResult
     func perform(_ operation: DeviceAppOperation) -> Task<Void, Never>? {
-        guard operation == .install ? canInstall : canRefreshApps,
-              let device = selectedDevice, sourceLibrary.beginDeviceOperation() else { return nil }
+        guard operation == .install ? canInstall : canRefreshApps, let device = selectedDevice,
+              sourceLibrary.beginDeviceOperation() else { return nil }
         let selections = selectedApps
-        operationItems = selections.map {
+        let items = selections.map {
             RefreshItem(id: $0.id, name: $0.app.name, state: .queued, message: L10n.tr("等待\(operation.title)"))
         }
+        return perform(operation, on: device, items: items) { [self] progress in
+            await DeviceAppBatch.run(selections, operation: operation, on: device, library: sourceLibrary,
+                                     preferences: preferences, dependencies: dependencies, itemChanged: progress)
+        }
+    }
+
+    @discardableResult
+    func installLocalIPA(at url: URL) -> Task<Void, Never>? {
+        guard canInstallLocalIPA, let device = selectedDevice,
+              sourceLibrary.beginDeviceOperation(requiresIdleCatalog: false) else { return nil }
+        let item = RefreshItem(id: UUID().uuidString, name: url.lastPathComponent, state: .queued, message: L10n.tr("等待安装"))
+        return perform(.install, on: device, items: [item]) { [self] progress in
+            let result = await DeviceAppBatch.installLocalIPA(at: url, item: item, on: device, preferences: preferences,
+                                                             dependencies: dependencies, itemChanged: progress)
+            return [result]
+        }
+    }
+
+    private func perform(_ operation: DeviceAppOperation, on device: AppleDevice, items: [RefreshItem],
+                         run: @escaping @MainActor (@escaping @MainActor @Sendable (RefreshItem) -> Void) async -> [RefreshItem]) -> Task<Void, Never> {
+        operationItems = items
         // Reserve the interface synchronously so a second click cannot start another batch.
         stage = .preparing
-        detail = L10n.tr("正在为 \(device.name) \(operation.title) \(selections.count) 个应用…")
+        detail = L10n.tr("正在为 \(device.name) \(operation.title) \(items.count) 个应用…")
         return Task { [self] in
             defer {
                 sourceLibrary.endDeviceOperation()
                 reconcileSelectedApps()
             }
-            let results = await DeviceAppBatch.run(selections, operation: operation, on: device,
-                library: sourceLibrary, preferences: preferences, dependencies: dependencies) { [weak self] item in
+            let results = await run { [weak self] item in
                 guard let self, let index = self.operationItems.firstIndex(where: { $0.id == item.id }) else { return }
                 self.operationItems[index] = item
                 self.detail = "\(device.name) · \(item.name)：\(item.message)"
@@ -379,7 +407,7 @@ final class AppModel: ObservableObject {
                 success: completed > 0, preferences: preferences)
             await refreshDashboard()
             stage = failures.isEmpty ? .finished : .failed(failures.map(\.message).joined(separator: "；"))
-            detail = L10n.tr("\(device.name)：\(operation.title)完成 \(completed)/\(selections.count) 个应用")
+            detail = L10n.tr("\(device.name)：\(operation.title)完成 \(completed)/\(items.count) 个应用")
                 + (failures.isEmpty ? "" : L10n.tr("，\(failures.count) 个失败，详见处理结果"))
         }
     }

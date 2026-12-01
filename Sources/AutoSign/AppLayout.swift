@@ -32,7 +32,7 @@ enum AppPage: String, CaseIterable, Identifiable {
 
     var subtitle: String {
         switch self {
-        case .install: L10n.tr("为一台设备选择应用，批量安装或续签。")
+        case .install: L10n.tr("从本地 IPA 或应用源安装到所选设备。")
         case .sources: L10n.tr("管理订阅地址，在安装页浏览和选择应用。")
         case .devices: L10n.tr("连接、配对并选择本次操作的目标设备。")
         case .renewal: L10n.tr("管理后台续签，查看各设备应用的签名有效期。")

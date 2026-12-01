@@ -35,6 +35,7 @@ public struct RefreshItem: Codable, Identifiable, Sendable {
     public var state: RefreshState
     public var message: String
     public var expiration: Date?
+    public var downloadProgress: SourceDownloadProgress? = nil
 }
 
 public struct RefreshJob: Codable, Identifiable, Sendable {

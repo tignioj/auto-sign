@@ -148,14 +148,15 @@ struct AppSourceService: Sendable {
         return try Self.parseCatalog(data)
     }
 
-    func download(_ version: SourceAppVersion, to directory: URL) async throws -> URL {
+    func download(_ version: SourceAppVersion, to directory: URL,
+                  progress: @escaping @MainActor @Sendable (SourceDownloadProgress?) -> Void = { _ in }) async throws -> URL {
         let url = try Self.sourceURL(from: version.downloadURL.absoluteString)
         let request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 300)
-        // Stream into a temporary file rather than keeping an entire IPA in memory.
-        let (temporary, response) = try await session.download(for: request)
+        let (temporary, response) = try await downloadFile(for: request, catalogSize: version.size, progress: progress)
         defer { try? FileManager.default.removeItem(at: temporary) }
         try Task.checkCancellation()
         try Self.validateResponse(response)
+        await progress(nil)
         try await Self.validateIPA(at: temporary, expectedSize: version.size)
         try Task.checkCancellation()
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
