@@ -94,9 +94,9 @@ struct InstallAppsView: View {
             HStack(spacing: 12) {
                 Image(systemName: "signature").foregroundStyle(.cyan).frame(width: 30)
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(L10n.tr("签名配置")).font(.callout.weight(.medium))
-                    Text(model.profileURL?.lastPathComponent ?? L10n.tr("首次安装前，请先选择描述文件"))
-                        .font(.caption).foregroundStyle(model.profileURL == nil ? Color.orange : .secondary)
+                    Text(L10n.tr("新应用使用的账号")).font(.callout.weight(.medium))
+                    Text(model.newInstallSigningDescription)
+                        .font(.caption).foregroundStyle(needsSigningSetup ? Color.orange : .secondary)
                         .lineLimit(1).truncationMode(.middle)
                 }
                 Spacer()
@@ -172,12 +172,12 @@ struct InstallAppsView: View {
                 Label(L10n.tr("续签所选应用"), systemImage: "arrow.clockwise")
                     .frame(minWidth: 120).padding(.vertical, 4)
             }
-            .buttonStyle(.bordered).disabled(!model.canRefreshApps)
+            .buttonStyle(.bordered).disabled(!model.canRefreshApps || independentAccount.isBusy)
             Button { model.perform(.install) } label: {
                 Label(L10n.tr("安装所选应用"), systemImage: "arrow.down.app.fill")
                     .frame(minWidth: 120).padding(.vertical, 4)
             }
-            .buttonStyle(.borderedProminent).tint(.cyan).disabled(!model.canInstall)
+            .buttonStyle(.borderedProminent).tint(.cyan).disabled(!model.canInstall || independentAccount.isBusy)
         }
         if model.selectedDevice != nil {
             Toggle(L10n.tr("此设备仅更新描述文件，禁止覆盖安装"), isOn: Binding(
@@ -189,8 +189,8 @@ struct InstallAppsView: View {
             }
         }
         if !model.selectedApps.isEmpty && !model.stage.isRunning {
-            if model.profileURL == nil && model.managedApps.isEmpty {
-                Text(L10n.tr("首次安装前，请在签名设置中选择描述文件。"))
+            if needsSigningSetup && model.selectedApps.contains(where: { model.managedApps[$0.id] == nil }) {
+                Text(L10n.tr("首次安装前，请在签名设置中选择账号和团队。"))
                     .font(.caption).foregroundStyle(.orange)
             }
             let missing = model.selectedApps.filter { model.managedApps[$0.id] == nil }.count
@@ -236,6 +236,10 @@ struct InstallAppsView: View {
                 }
             }
         }
+    }
+
+    private var needsSigningSetup: Bool {
+        !model.hasNewInstallSigningConfiguration
     }
 
     private var statusIcon: String {

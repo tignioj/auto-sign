@@ -6,7 +6,7 @@ import AnisetteKit
 enum IndependentAccountDiagnostics {
     /// Read-only account verification in a fresh signed app process. Outputs no
     /// password, token, DSID, anisette header, private key, or email address.
-    static func run() async {
+    static func run(includeRegisteredDevices: Bool = false) async {
         var report: [String: Any] = ["checkedAt": ISO8601DateFormatter().string(from: Date()),
             "screenLocked": XcodeCredentialAccess.currentState() == .locked,
             "authenticationSource": WindowsAnisetteProvider.configuredURL == nil ? "local" : "windows-service",
@@ -24,7 +24,24 @@ enum IndependentAccountDiagnostics {
                 let teams = try await AltAppleBridge.teams(account: IndependentProvisioningService.makeAccount(credentials), session: session)
                 report["appleSessionValid"] = !teams.isEmpty
                 report["freeTeamAvailable"] = teams.contains { $0.type == .free }
-                if let team = teams.first(where: { $0.identifier == IndependentAccountModel.shared.selectedTeamID }) {
+                guard let team = teams.first(where: { $0.identifier == IndependentAccountModel.shared.selectedTeamID }) else {
+                    throw IndependentAccountError.teamMismatch
+                }
+                report["selectedTeamIsFree"] = team.type == .free
+                if includeRegisteredDevices {
+                    let devices: [ALTDevice] = try await AltAppleBridge.value {
+                        ALTAppleAPI.shared.fetchDevices(for: team, types: [.iphone, .ipad], session: session, completionHandler: $0)
+                    }
+                    // This API exposes no registration status or expiry. A returned
+                    // device must not be interpreted as a currently occupied slot.
+                    report["registeredDevices"] = devices.sorted { $0.identifier < $1.identifier }.map { device in
+                        ["name": device.name,
+                         "type": device.type == .ipad ? "iPad" : (device.type == .iphone ? "iPhone" : "unknown"),
+                         "udidSuffix": String(device.identifier.suffix(8))]
+                    }
+                    report["returnedIPhoneCount"] = devices.filter { $0.type == .iphone }.count
+                    report["returnedIPadCount"] = devices.filter { $0.type == .ipad }.count
+                } else {
                     let certificates: [ALTCertificate] = try await AltAppleBridge.value {
                         ALTAppleAPI.shared.fetchCertificates(for: team, session: session, completionHandler: $0)
                     }

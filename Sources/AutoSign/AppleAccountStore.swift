@@ -1,5 +1,6 @@
 import AutoSignLocalization
 import Foundation
+import CryptoKit
 import Security
 
 struct AppleAccountCredentials: Codable, Sendable {
@@ -34,8 +35,20 @@ enum AppleAccountStore {
          kSecAttrLabel as String: L10n.tr("AutoSign 独立 Apple 账号")]
     }
 
+    nonisolated static func normalizedEmail(_ email: String) -> String {
+        email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+
+    nonisolated static func credentialAccount(for email: String) -> String {
+        let digest = SHA256.hash(data: Data(normalizedEmail(email).utf8))
+            .map { String(format: "%02x", $0) }.joined()
+        return "account-v2-" + digest
+    }
+
     static func save(_ credentials: AppleAccountCredentials) throws {
-        try saveData(JSONEncoder().encode(credentials), account: account)
+        var credentials = credentials
+        credentials.email = normalizedEmail(credentials.email)
+        try saveData(JSONEncoder().encode(credentials), account: credentialAccount(for: credentials.email))
     }
 
     static func saveData(_ data: Data, account: String) throws {
@@ -52,9 +65,24 @@ enum AppleAccountStore {
         } else if status != errSecSuccess { throw failure(status) }
     }
 
-    static func load() throws -> AppleAccountCredentials? {
-        guard let data = try loadData(account: account) else { return nil }
-        return try JSONDecoder().decode(AppleAccountCredentials.self, from: data)
+    static func load(email: String? = nil) throws -> AppleAccountCredentials? {
+        guard let email = try email ?? IndependentAccountModel.selectedAccount()?.email else { return nil }
+        return try loadCredentials(email: email, read: { try loadData(account: $0) })
+    }
+
+    /// Read the old singleton only when it belongs to the requested account.
+    /// Migration never deletes or rewrites credentials merely because they were read.
+    static func loadCredentials(email: String, read: (String) throws -> Data?) throws -> AppleAccountCredentials? {
+        let email = normalizedEmail(email)
+        guard !email.isEmpty else { return nil }
+        if let data = try read(credentialAccount(for: email)) {
+            let credentials = try JSONDecoder().decode(AppleAccountCredentials.self, from: data)
+            guard normalizedEmail(credentials.email) == email else { throw IndependentAccountError.signInRequired }
+            return credentials
+        }
+        guard let legacy = try read(account) else { return nil }
+        let credentials = try JSONDecoder().decode(AppleAccountCredentials.self, from: legacy)
+        return normalizedEmail(credentials.email) == email ? credentials : nil
     }
 
     static func loadData(account: String) throws -> Data? {
@@ -69,8 +97,21 @@ enum AppleAccountStore {
         return data
     }
 
-    static func remove() throws {
-        try removeData(account: account)
+    static func remove(email: String? = nil) throws {
+        guard let email = try email ?? IndependentAccountModel.selectedAccount()?.email else { return }
+        try removeCredentials(email: email, read: { try loadData(account: $0) }, remove: { try removeData(account: $0) })
+    }
+
+    static func removeCredentials(email: String, read: (String) throws -> Data?, remove: (String) throws -> Void) throws {
+        let legacy = try read(account).map {
+            try JSONDecoder().decode(AppleAccountCredentials.self, from: $0)
+        }
+        if let legacy, normalizedEmail(legacy.email) == normalizedEmail(email) {
+            try remove(account)
+        }
+        // Remove the fallback first. A failed legacy deletion must not leave an
+        // older session as the only readable credential for this account.
+        try remove(credentialAccount(for: email))
     }
 
     static func removeData(account: String) throws {
@@ -144,11 +185,13 @@ struct IndependentTeam: Codable, Identifiable, Sendable {
     var isFree: Bool
 }
 
-struct IndependentAccountSummary: Codable, Sendable {
+struct IndependentAccountSummary: Codable, Identifiable, Sendable {
     var email: String
     var name: String
     var teams: [IndependentTeam]
     var authenticatedAt: Date
+
+    var id: String { AppleAccountStore.normalizedEmail(email) }
 }
 
 enum IndependentAccountError: Error, LocalizedError {
@@ -157,6 +200,7 @@ enum IndependentAccountError: Error, LocalizedError {
     case invalidResponse
     case teamMismatch
     case providerChanged
+    case invalidConfiguration
 
     var errorDescription: String? {
         switch self {
@@ -165,6 +209,7 @@ enum IndependentAccountError: Error, LocalizedError {
         case .invalidResponse: L10n.tr("Apple 未返回有效的账号或签名数据，请稍后重试。")
         case .teamMismatch: L10n.tr("独立账号不属于此应用原有签名团队。请登录原团队的账号；不会自动切换团队或覆盖原应用。")
         case .providerChanged: L10n.tr("设备认证服务已改变，请在 AutoSign 重新登录独立账号；原凭据已保留。")
+        case .invalidConfiguration: L10n.tr("无法读取已保存的多账号配置，已停止切换和签发。原配置与钥匙串凭据已保留，请恢复有效配置后重试。")
         }
     }
 }

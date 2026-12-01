@@ -8,8 +8,8 @@ import Security
 enum IndependentProvisioningService {
     static func profile(for device: AppleDevice, bundleID: String, original: ProvisioningProfile,
                         requireExtendedExpiry: Bool,
+                        credentials: AppleAccountCredentials,
                         statusChanged: @escaping @MainActor @Sendable (String) -> Void) async throws -> URL {
-        guard let credentials = try AppleAccountStore.load() else { throw IndependentAccountError.signInRequired }
         if let provider = credentials.authenticationProvider, provider != LocalAnisetteProvider.providerID {
             throw IndependentAccountError.providerChanged
         }
@@ -49,8 +49,13 @@ enum IndependentProvisioningService {
             api.fetchDevices(for: team, types: [.iphone, .ipad], session: session, completionHandler: $0)
         }
         if !registered.contains(where: { $0.identifier.caseInsensitiveCompare(device.udid) == .orderedSame }) {
-            let _: ALTDevice = try await AltAppleBridge.value {
-                api.registerDevice(name: device.name, identifier: device.udid, type: type, team: team, session: session, completionHandler: $0)
+            do {
+                let _: ALTDevice = try await AltAppleBridge.value {
+                    api.registerDevice(name: device.name, identifier: device.udid, type: type, team: team, session: session, completionHandler: $0)
+                }
+            } catch {
+                guard IndependentAccountModel.appleErrorCode(error) == 5405 else { throw error }
+                throw AutoSignError.command(SigningQuotaError.message(teamID: original.teamIdentifier))
             }
         }
         // Reuse all existing certificates; never revoke another tool's identity.
@@ -126,12 +131,7 @@ enum IndependentProvisioningService {
         return account
     }
 
-    static func seedProfile() throws -> ProvisioningProfile {
-        let account = IndependentAccountModel.shared
-        guard IndependentAccountModel.isEnabled,
-              let team = account.summary?.teams.first(where: { $0.id == account.selectedTeamID }) else {
-            throw IndependentAccountError.signInRequired
-        }
+    static func seedProfile(for team: IndependentTeam) -> ProvisioningProfile {
         return ProvisioningProfile(name: L10n.tr("AutoSign 独立账号"), uuid: "native-seed", expirationDate: .distantPast,
             applicationIdentifier: team.id + ".*", teamIdentifier: team.id, provisionedDevices: [],
             provisionsAllDevices: false, entitlements: [:], timeToLiveDays: team.isFree ? 7 : nil)

@@ -5,74 +5,252 @@ struct SigningSettingsView: View {
     @Environment(\.locale) private var locale
     @AppStorage(AppLanguage.preferenceKey) private var language = AppLanguage.system.rawValue
     @ObservedObject var model: AppModel
-    @ObservedObject private var independentAccount = IndependentAccountModel.shared
+    @ObservedObject var independentAccount: IndependentAccountModel
+    @State private var accountEditor: AccountEditor?
+    @State private var labelEditor: SigningAccountChoice?
+    @State private var showAdvanced = false
+    @State private var showAlternativeXcode = false
+    @State private var managementMessage: String?
+
+    init(model: AppModel, independentAccount: IndependentAccountModel = .shared) {
+        self.model = model
+        self.independentAccount = independentAccount
+    }
+
+    private struct AccountEditor: Identifiable {
+        let id = UUID()
+        let email: String
+    }
+
+    private var isBusy: Bool { model.isBusy || independentAccount.isBusy }
+    private var choices: [SigningAccountChoice] {
+        SigningAccountChoice.choices(accounts: independentAccount.accounts, xcodeTeams: model.xcodeTeams,
+            selectedAccountID: independentAccount.selectedAccountID,
+            selectedTeamID: independentAccount.selectedTeamID,
+            selectedXcodeTeamID: model.selectedXcodeTeamID, aliases: model.xcodeTeamAliases,
+            includeAlternativeXcode: showAlternativeXcode)
+    }
+    private var usesManualProfile: Bool {
+        independentAccount.selectedAccountID.isEmpty && model.selectedXcodeTeamID.isEmpty
+    }
 
     var body: some View {
-        // Recompute String-based translations when the app language changes.
         let _ = locale
-        VStack(spacing: 20) {
-            AppCard(title: L10n.tr("语言"), symbol: "globe") {
+        VStack(alignment: .leading, spacing: 20) {
+            accountSection
+            advancedSection
+            HStack(spacing: 12) {
+                Label(L10n.tr("界面语言"), systemImage: "globe").foregroundStyle(.secondary)
+                Spacer()
                 Picker(L10n.tr("界面语言"), selection: $language) {
-                    ForEach(AppLanguage.allCases) { option in
-                        Text(option.title).tag(option.rawValue)
-                    }
+                    ForEach(AppLanguage.allCases) { Text($0.title).tag($0.rawValue) }
                 }
-                .frame(maxWidth: 400, alignment: .leading)
-                Text(L10n.tr("更改语言后立即生效，后台续签也会使用此语言。"))
-                    .font(.caption).foregroundStyle(.secondary)
+                .labelsHidden().fixedSize()
             }
-            IndependentAccountView()
-            if independentAccount.summary == nil {
-                AppCard(title: L10n.tr("Xcode 兼容模式"), symbol: "person.crop.circle") {
-                    HStack {
-                        Text(L10n.stored(model.accountStatus.title)).font(.headline)
-                        Spacer()
-                        Button(L10n.tr("刷新账号与证书")) { Task { await model.refresh() } }
-                            .disabled(model.isBusy)
-                    }
-                    Text(L10n.stored(model.accountStatus.detail)).font(.caption).foregroundStyle(.secondary)
-                    Text(L10n.tr("此模式通过 Xcode 账号签发，锁屏时需等待解锁。登录上方独立账号后，续签改由 AutoSign 直接请求 Apple。"))
+            .font(.callout).padding(.horizontal, 4)
+        }
+        .sheet(item: $accountEditor) { editor in
+            IndependentAccountView(initialEmail: editor.email, isOperationBusy: model.isBusy, account: independentAccount)
+        }
+        .sheet(item: $labelEditor) { choice in
+            XcodeAccountLabelSheet(choice: choice) { value in
+                model.setXcodeTeamAlias(value, for: choice.teamID)
+            }
+        }
+    }
+
+    private var accountSection: some View {
+        AppCard(title: L10n.tr("新应用使用的账号"), symbol: "person.crop.circle.badge.checkmark") {
+            Text(L10n.tr("点选一个账号，用于接下来新安装的应用。"))
+                .font(.callout).foregroundStyle(.secondary)
+            HStack(spacing: 10) {
+                Button { accountEditor = AccountEditor(email: "") } label: {
+                    Label(L10n.tr("添加 Apple 账号"), systemImage: "plus")
+                }
+                .buttonStyle(.borderedProminent).tint(.cyan)
+                Button { Task { await model.refresh() } } label: {
+                    Label(L10n.tr("刷新列表"), systemImage: "arrow.clockwise")
+                }
+                .buttonStyle(.bordered)
+                if model.isRefreshing { ProgressView().controlSize(.small) }
+                Spacer(minLength: 0)
+            }
+            .disabled(isBusy)
+
+            if choices.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(L10n.tr("还没有可选账号")).font(.headline)
+                    Text(L10n.tr("点击“添加 Apple 账号”，或先在 Xcode 登录，再刷新此列表。"))
                         .font(.callout).foregroundStyle(.secondary)
                 }
+                .padding(18).frame(maxWidth: .infinity, alignment: .leading)
+                .background(.white.opacity(0.035), in: RoundedRectangle(cornerRadius: 12))
+            } else {
+                VStack(spacing: 10) {
+                    ForEach(choices) { choice in accountRow(choice) }
+                }
             }
-            signingSection
+
+            if usesManualProfile {
+                Label(model.profileURL == nil ? L10n.tr("尚未选择账号，请点选上方卡片。") : L10n.tr("当前使用手动描述文件，可点选上方账号切换。"),
+                      systemImage: model.profileURL == nil ? "info.circle" : "doc.badge.gearshape")
+                    .font(.callout).foregroundStyle(model.profileURL == nil ? Color.orange : .secondary)
+            }
+            if let error = model.xcodeTeamsError {
+                Label(L10n.stored(error), systemImage: "exclamationmark.triangle")
+                    .font(.caption).foregroundStyle(.orange).textSelection(.enabled)
+            }
+            if let managementMessage {
+                Text(L10n.stored(managementMessage)).font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
+            }
+            Divider().opacity(0.4)
+            Label(L10n.tr("已有应用会继续使用原账号更新和续签。"), systemImage: "arrow.triangle.2.circlepath")
+                .font(.callout).foregroundStyle(.secondary)
         }
     }
 
-    private var signingSection: some View {
-        AppCard(title: L10n.tr("证书与描述文件"), symbol: "signature") {
-            VStack(spacing: 12) {
-                settingRow(title: L10n.tr("签名证书"), symbol: "person.text.rectangle") {
-                    if model.identities.isEmpty {
-                        Text(IndependentAccountModel.isEnabled ? L10n.tr("首次安装时由独立账号创建签名证书") : L10n.tr("未找到证书；安装时将尝试通过 Xcode 自动创建"))
-                            .foregroundStyle(.orange).font(.callout)
-                    } else {
-                        Picker("", selection: Binding(get: { model.selectedIdentityID }, set: { model.rememberIdentity($0) })) {
-                            ForEach(model.identities) { identity in Text(identity.name).tag(Optional(identity.id)) }
-                        }.labelsHidden().frame(maxWidth: 440)
+    private func accountRow(_ choice: SigningAccountChoice) -> some View {
+        let native: Bool = if case .independent = choice.route { true } else { false }
+        return HStack(alignment: .center, spacing: 10) {
+            Button { select(choice) } label: {
+                HStack(alignment: .center, spacing: 14) {
+                    Image(systemName: choice.isSelected ? "checkmark.circle.fill" : "circle")
+                        .font(.system(size: 23)).foregroundStyle(choice.isSelected ? Color.cyan : .secondary)
+                    VStack(alignment: .leading, spacing: 7) {
+                        Text(choice.title).font(.system(size: 16, weight: .semibold))
+                            .lineLimit(2).multilineTextAlignment(.leading)
+                        HStack(spacing: 6) {
+                            if choice.title != choice.teamName {
+                                Text(choice.teamName).lineLimit(1)
+                                Text("·")
+                            } else {
+                                Text("Team ID")
+                            }
+                            Text(choice.teamID).fontDesign(.monospaced).fixedSize()
+                        }
+                        .font(.caption).foregroundStyle(.secondary)
+                        Text(native ? L10n.tr("AutoSign 登录 · 锁屏时也可续签") : L10n.tr("Xcode 登录 · 签发时需解锁 Mac"))
+                            .font(.caption).foregroundStyle(.secondary)
+                        if !choice.isAvailable {
+                            Text(L10n.tr("团队暂不可用，请在 Xcode 检查登录后刷新。"))
+                                .font(.caption).foregroundStyle(.orange)
+                        }
+                    }
+                    Spacer(minLength: 4)
+                    if choice.isSelected {
+                        Text(L10n.tr("当前使用")).font(.caption.weight(.semibold)).foregroundStyle(.cyan)
+                            .padding(.horizontal, 9).padding(.vertical, 5)
+                            .background(.cyan.opacity(0.12), in: Capsule())
                     }
                 }
-                Divider().opacity(0.35)
-                settingRow(title: L10n.tr("描述文件"), symbol: "doc.badge.gearshape") {
-                    Text(IndependentAccountModel.isEnabled ? L10n.tr("由独立账号自动签发") : model.profileURL?.lastPathComponent ?? L10n.tr("首次安装请选择描述文件以确定签名团队"))
-                        .font(.callout).foregroundStyle(model.profileURL == nil ? .secondary : .primary).lineLimit(1)
-                    if !IndependentAccountModel.isEnabled { Button(L10n.tr("选择…")) { model.chooseProfile() } }
-                }
-                Text(IndependentAccountModel.isEnabled ? L10n.tr("新安装使用上方所选团队，自动签发描述文件；已有应用续签沿用各自的团队和证书。") : L10n.tr("首次安装使用所选描述文件的签名团队，为每个应用单独生成描述文件；续签使用各应用已保存的团队和证书。"))
-                    .font(.caption).foregroundStyle(.secondary)
-                Button(L10n.tr("刷新本机证书")) { Task { await model.refresh() } }
+                .padding(.vertical, 16).padding(.leading, 16)
+                .contentShape(Rectangle())
             }
-            .disabled(model.isBusy)
+            .buttonStyle(.plain).disabled(isBusy || !choice.isAvailable)
+            .accessibilityLabel(choice.title + " · " + choice.teamID)
+            .accessibilityValue(choice.isSelected ? L10n.tr("当前使用") : L10n.tr("未选择"))
+            .help(L10n.tr("用于新安装"))
+
+            Menu {
+                switch choice.route {
+                case .independent(let accountID, _):
+                    Button(L10n.tr("重新登录")) { accountEditor = AccountEditor(email: accountID) }
+                    Divider()
+                    Button(L10n.tr("退出此账号"), role: .destructive) {
+                        independentAccount.signOut(accountID: accountID)
+                        managementMessage = independentAccount.status
+                    }
+                case .xcode:
+                    Button(choice.userLabel == nil ? L10n.tr("添加邮箱备注") : L10n.tr("编辑账号备注")) { labelEditor = choice }
+                    Button(L10n.tr("在 AutoSign 登录此账号")) {
+                        accountEditor = AccountEditor(email: choice.userLabel?.contains("@") == true ? choice.userLabel! : "")
+                    }
+                }
+            } label: {
+                Image(systemName: "ellipsis").font(.body.weight(.semibold)).frame(width: 28, height: 30)
+            }
+            .menuStyle(.borderlessButton).fixedSize().padding(.trailing, 12)
+            .disabled(isBusy).help(L10n.tr("账号操作"))
+        }
+        .background(choice.isSelected ? Color.cyan.opacity(0.065) : Color.white.opacity(0.025), in: RoundedRectangle(cornerRadius: 13))
+        .overlay(RoundedRectangle(cornerRadius: 13).stroke(choice.isSelected ? Color.cyan.opacity(0.7) : .white.opacity(0.1), lineWidth: choice.isSelected ? 1.5 : 1))
+    }
+
+    private func select(_ choice: SigningAccountChoice) {
+        guard !isBusy, choice.isAvailable else { return }
+        managementMessage = nil
+        switch choice.route {
+        case .independent(let accountID, let teamID):
+            independentAccount.selectAccount(accountID)
+            if independentAccount.selectedAccountID == accountID { independentAccount.selectedTeamID = teamID }
+            else { managementMessage = independentAccount.status }
+        case .xcode(let teamID):
+            model.selectXcodeTeam(teamID)
+            independentAccount.useXcode()
+            if !independentAccount.selectedAccountID.isEmpty { managementMessage = independentAccount.status }
         }
     }
 
-    private func settingRow<Content: View>(title: String, symbol: String, @ViewBuilder content: () -> Content) -> some View {
-        HStack(spacing: 12) {
-            Image(systemName: symbol).foregroundStyle(.cyan).frame(width: 24)
-            Text(title).font(.callout.weight(.medium)).frame(width: 130, alignment: .leading)
-            Spacer()
-            content()
-        }.frame(minHeight: 32)
+    private var advancedSection: some View {
+        AppCard(title: L10n.tr("更多设置"), symbol: "slider.horizontal.3") {
+            DisclosureGroup(L10n.tr("证书与手动签名（高级）"), isExpanded: $showAdvanced) {
+                VStack(alignment: .leading, spacing: 16) {
+                    Text(L10n.tr("安装时会自动匹配证书和描述文件，通常无需修改。"))
+                        .font(.caption).foregroundStyle(.secondary)
+                    Picker(L10n.tr("优先使用的证书"), selection: Binding(get: { model.selectedIdentityID }, set: { model.rememberIdentity($0) })) {
+                        Text(L10n.tr("自动匹配")).tag(Optional<String>.none)
+                        ForEach(model.identities) { Text($0.name).tag(Optional($0.id)) }
+                    }
+                    Divider()
+                    Text(L10n.tr("手动描述文件")).font(.subheadline.weight(.medium))
+                    Text(model.profileURL?.lastPathComponent ?? L10n.tr("尚未选择描述文件"))
+                        .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                    HStack {
+                        Button(L10n.tr("选择文件…")) { model.chooseProfile() }
+                        Button(L10n.tr("改用此描述文件")) {
+                            model.selectXcodeTeam("")
+                            independentAccount.useXcode()
+                        }.disabled(model.profileURL == nil || usesManualProfile)
+                    }
+                    Divider()
+                    Toggle(L10n.tr("显示同一团队的 Xcode 登录选项"), isOn: $showAlternativeXcode)
+                        .toggleStyle(.checkbox)
+                    Text(L10n.stored(model.accountStatus.detail)).font(.caption).foregroundStyle(.secondary)
+                }
+                .padding(.top, 14).disabled(isBusy)
+            }
+            Text(L10n.tr("Xcode 未提供邮箱时，可在账号右侧菜单中添加邮箱备注。"))
+                .font(.caption).foregroundStyle(.secondary)
+        }
+    }
+}
+
+private struct XcodeAccountLabelSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    let choice: SigningAccountChoice
+    let save: (String) -> Void
+    @State private var label: String
+
+    init(choice: SigningAccountChoice, save: @escaping (String) -> Void) {
+        self.choice = choice
+        self.save = save
+        _label = State(initialValue: choice.userLabel ?? "")
     }
 
+    var body: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            Text(L10n.tr("编辑账号备注")).font(.title2.weight(.semibold))
+            Text(choice.teamName + " · " + choice.teamID).font(.callout).foregroundStyle(.secondary)
+            TextField(L10n.tr("邮箱或容易辨认的名称"), text: $label)
+                .textFieldStyle(.roundedBorder).autocorrectionDisabled()
+            Text(L10n.tr("备注只在此 Mac 显示，不会改变 Xcode 账号或签名团队。留空可恢复团队名称。"))
+                .font(.caption).foregroundStyle(.secondary)
+            HStack {
+                Spacer()
+                Button(L10n.tr("取消")) { dismiss() }.keyboardShortcut(.cancelAction)
+                Button(L10n.tr("保存")) { save(label); dismiss() }.keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(26).frame(width: 430)
+    }
 }
