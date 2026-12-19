@@ -48,7 +48,7 @@ final class SourceLibraryModel: ObservableObject {
         isRefreshing = true
         defer { isRefreshing = false }
         let url = try AppSourceService.sourceURL(from: input)
-        let catalog = try await service.fetchCatalog(at: url)
+        let catalog = try await service.fetchCatalog(at: url, cached: sources.first { $0.url == url }?.catalog)
         try Task.checkCancellation()
         let source = SavedAppSource(url: url, catalog: catalog, updatedAt: Date())
         var updated = sources
@@ -113,7 +113,7 @@ final class SourceLibraryModel: ObservableObject {
         defer { isRefreshing = false }
         for source in sources {
             do {
-                let catalog = try await service.fetchCatalog(at: source.url)
+                let catalog = try await service.fetchCatalog(at: source.url, cached: source.catalog)
                 try Task.checkCancellation()
                 if let index = sources.firstIndex(where: { $0.id == source.id }) {
                     var updated = sources
@@ -158,7 +158,7 @@ final class SourceLibraryModel: ObservableObject {
         }
         let task = Task<URL, Error> {
             // Refresh again before downloading so a cached catalog never silently supplies an old IPA.
-            let catalog = try await service.fetchCatalog(at: source.url)
+            let catalog = try await service.fetchCatalog(at: source.url, cached: source.catalog)
             try Task.checkCancellation()
             if let index = sources.firstIndex(where: { $0.id == source.id }) {
                 var updated = sources

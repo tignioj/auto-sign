@@ -135,7 +135,16 @@ Mac 1.6.0 起，如果 MobileDevice 无法发现已配对的无线设备，会�
 
 ## 从应用源安装
 
-打开侧边栏的“应用源”，粘贴 AltStore / SideStore 格式的 JSON 源地址并点击 **添加源**。安装页没有源时，也可点击 **添加应用源** 跳转到此页面。也可以点击 **添加 Kazumi 源** 使用以下地址：
+打开侧边栏的“应用源”，粘贴 AltStore / SideStore JSON 地址或公开的 GitHub 仓库地址，点击 **添加源**。安装页没有源时，也可点击 **添加应用源** 跳转到此页面。
+
+| GitHub 地址示例 | 订阅方式 |
+|---|---|
+| `https://github.com/jhaizhou-ops/S2Arm` | 跟踪最新正式版，末尾加 `/releases` 或 `/releases/latest` 效果相同 |
+| `https://github.com/jhaizhou-ops/S2Arm/releases/tag/v0.8.3` | 只读取该标签的发布包，不自动切换到其他标签 |
+
+GitHub Release 需提供可直接下载的 `.ipa` 附件。AutoSign 优先分段读取 IPA 里的应用名称、Bundle ID、版本、最低系统要求和图标。GitHub API 限流时会尝试读取公开发布页。若同一版本含有多个相同 Bundle ID 的 IPA，请手动下载需要的文件并从本地安装。安装时若 GitHub 提供 SHA-256，AutoSign 会核对完整下载的文件。
+
+点击 **添加 Kazumi 源** 可使用以下 JSON 地址：
 
 ```text
 https://raw.githubusercontent.com/ChouChiu/Kazumi-AltStore-Source/kazumi/generated/apps.json

@@ -12,10 +12,10 @@ struct SourceManagementView: View {
         let _ = locale
         VStack(spacing: 20) {
             AppCard(title: L10n.tr("添加应用源"), symbol: "plus.circle") {
-                Text(L10n.tr("支持 AltStore / SideStore 格式的 JSON 源。订阅地址和应用列表会保存在本机，并与手机 Store 共用。"))
+                Text(L10n.tr("支持 AltStore / SideStore JSON 源和带 IPA 附件的 GitHub Releases。仓库地址跟踪最新正式版，指定版本的发布页只订阅该版本。"))
                     .font(.callout).foregroundStyle(.secondary)
                 HStack {
-                    TextField(L10n.tr("AltStore / SideStore 源地址（JSON）"), text: $library.sourceURLInput)
+                    TextField(L10n.tr("JSON 源、GitHub 仓库或 Release 地址"), text: $library.sourceURLInput)
                         .textFieldStyle(.roundedBorder)
                         .onSubmit { addSource() }
                     Button(L10n.tr("添加源")) { addSource() }

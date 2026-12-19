@@ -10,7 +10,7 @@ struct SetupGuideView: View {
             AppCard(title: L10n.tr("首次使用"), symbol: "list.number") {
                 guideRow(symbol: "person.crop.circle", title: L10n.tr("1. 准备签名"), text: L10n.tr("在“签名设置”直接点选账号卡片。新账号可通过“添加 Apple 账号”登录；已在 Xcode 登录的账号，点击“刷新列表”后选择。"))
                 guideRow(symbol: "cable.connector", title: L10n.tr("2. 连接设备"), text: L10n.tr("通过 USB 连接并解锁 iPhone 或 iPad，信任此电脑，在“设备管理”中完成配对，并在设备上开启开发者模式。"))
-                guideRow(symbol: "square.stack.3d.up", title: L10n.tr("3. 添加应用源并安装"), text: L10n.tr("在“应用源”中添加 AltStore / SideStore 格式的源，再到“安装应用”选择设备与应用，点击“安装所选应用”。"))
+                guideRow(symbol: "square.stack.3d.up", title: L10n.tr("3. 添加应用源并安装"), text: L10n.tr("在“应用源”中添加 AltStore / SideStore 源或有 IPA 附件的 GitHub 仓库，再到“安装应用”选择设备与应用，点击“安装所选应用”。"))
                 guideRow(symbol: "wifi", title: L10n.tr("4. 设置无线续签"), text: L10n.tr("首次打开 AutoSign 时允许本地网络访问，并确认检查通过；拒绝后可到系统设置 → 隐私与安全性 → 本地网络中允许 AutoSign，再重新检查。在 Finder 中启用“连接到 Wi-Fi 时显示此设备”，保持 Mac 与设备处于同一局域网，再在“自动续签”开启后台任务。新版本或移动应用后也需先在前台完成检查。"))
             }
             anisetteGuide

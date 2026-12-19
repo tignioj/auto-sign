@@ -3,7 +3,7 @@
 "2. 连接设备" = "2. Connect a Device";
 "3. 添加应用源并安装" = "3. Add a Source and Install";
 "4. 设置无线续签" = "4. Set Up Wireless Refresh";
-"AltStore / SideStore 源地址（JSON）" = "AltStore / SideStore source URL (JSON)";
+"JSON 源、GitHub 仓库或 Release 地址" = "JSON source, GitHub repository, or release URL";
 "Apple 已发送验证码，请在下方输入。" = "Apple sent a verification code. Enter it below.";
 "Apple 当前可能拒绝本机认证并返回 -80045。可填写自己托管的 Windows Anisette v3 服务。服务会接收独立生成的设备身份与认证资料；Apple 账号、密码、验证码和签名私钥只在本机与 Apple 之间使用。" = "Apple may reject local authentication with error -80045. You can enter your own Windows Anisette v3 server. The server receives a separately generated device identity and authentication data. Your Apple account, password, verification code, and signing private key are used only between this Mac and Apple.";
 "Apple 拒绝了 Windows 设备认证（-80045）。上游也报告部分账号仍失败，请稍后重试；原账号和签名保留。" = "Apple rejected Windows device authentication (-80045). Upstream reports indicate some accounts still fail. Try again later. Existing accounts and signatures have been kept.";
@@ -154,7 +154,7 @@
 "启用此服务" = "Use This Server";
 "在 AutoSign 登录 Apple 账号，可独立签发并在锁屏时续签。" = "Sign in to an Apple account in AutoSign to issue profiles directly and refresh while the screen is locked.";
 "在 Xcode 的 Settings → Accounts 登录 Apple ID，然后到“签名设置”确认签名证书与描述文件。" = "Sign in to your Apple ID in Xcode → Settings → Accounts, then confirm your signing certificate and provisioning profile in Signing Settings.";
-"在“应用源”中添加 AltStore / SideStore 格式的源，再到“安装应用”选择设备与应用，点击“安装所选应用”。" = "Add an AltStore / SideStore source in App Sources. In Install Apps, select a device and apps, then click Install Selected Apps.";
+"在“应用源”中添加 AltStore / SideStore 源或有 IPA 附件的 GitHub 仓库，再到“安装应用”选择设备与应用，点击“安装所选应用”。" = "Add an AltStore / SideStore source or a GitHub repository with an IPA release in App Sources. In Install Apps, select a device and apps, then click Install Selected Apps.";
 "处理完成" = "Completed";
 "复制" = "Copy";
 "复制密钥" = "Copy Key";
@@ -257,7 +257,7 @@
 "描述文件连接暂时中断，正在重新连接设备…" = "Provisioning profile connection interrupted. Reconnecting to the device…";
 "搜索应用名称或 Bundle ID" = "Search app name or Bundle ID";
 "操作未完成" = "Operation incomplete";
-"支持 AltStore / SideStore 格式的 JSON 源。订阅地址和应用列表会保存在本机，并与手机 Store 共用。" = "Supports AltStore / SideStore JSON sources. Source URLs and app lists are saved on this Mac and shared with the phone Store.";
+"支持 AltStore / SideStore JSON 源和带 IPA 附件的 GitHub Releases。仓库地址跟踪最新正式版，指定版本的发布页只订阅该版本。" = "Add an AltStore / SideStore JSON source or a GitHub release with an IPA. A repository URL tracks the latest stable release. A specific release URL pins that version.";
 "支持免费 Apple 账号。密码、会话和设备认证资料加密保存在系统登录钥匙串，由 AutoSign 的代码签名限制访问。重启后先登录 Mac，并保持登录钥匙串解锁；屏幕可以锁定。自动锁屏设置保留。" = "Free Apple accounts are supported. Passwords, sessions, and device authentication data are encrypted in the login keychain, with access restricted by AutoSign's code signature. After restarting, log in to your Mac and keep the login keychain unlocked. The screen can be locked. Automatic screen locking stays enabled.";
 "新安装使用上方所选团队，自动签发描述文件；已有应用续签沿用各自的团队和证书。" = "New installations use the team selected above and automatically issued profiles. Existing apps keep their own teams and certificates when refreshed.";
 "新描述文件与原应用、签名团队或设备不匹配，已停止续签。" = "The new provisioning profile does not match the original app, team, or device. Refresh stopped.";
@@ -503,7 +503,7 @@
 "请求过大。" = "Request too large.";
 "请输入 Apple 账号和密码。" = "Enter your Apple account and password.";
 "请输入六位验证码。" = "Enter the six-digit verification code.";
-"请输入完整的 HTTP 或 HTTPS 源地址，指向 AltStore / SideStore 的 JSON 文件。" = "Enter a complete HTTP or HTTPS source URL pointing to an AltStore / SideStore JSON file.";
+"请输入完整的 HTTP 或 HTTPS 地址。" = "Enter a complete HTTP or HTTPS URL.";
 "请输入自托管 Windows Anisette v3 服务的 HTTPS 根地址；本机服务可用 http://127.0.0.1:端口。不含路径、账号、密码或查询参数。" = "Enter the HTTPS root URL of your self-hosted Windows Anisette v3 server. Local servers can use http://127.0.0.1:port. Do not include a path, username, password, or query parameters.";
 "请选择 1–50 个应用并提供唯一请求编号。" = "Select 1–50 apps and provide a unique request ID.";
 "请选择 `.ipa` 文件；iOS 应用安装包不是 `.ipk`。" = "Select an `.ipa` file. iOS apps do not use the `.ipk` format.";
@@ -682,3 +682,8 @@
 
 "在“签名设置”直接点选账号卡片。新账号可通过“添加 Apple 账号”登录；已在 Xcode 登录的账号，点击“刷新列表”后选择。" = "Select an account card in Signing Settings. Use Add Apple Account to sign in, or click Refresh List to choose an account already signed in to Xcode.";
 "打开“签名设置 → 添加 Apple 账号”，展开“设备认证服务（高级）”，填写下方地址并点击“启用此服务”，再登录。更换服务前请先退出所有已保存的账号；自定义端口需同步修改地址。" = "Open Signing Settings → Add Apple Account, expand Device Authentication (Advanced), enter the address below, and click Enable This Service before signing in. Sign out of all saved accounts before changing services. Update the address if you use a custom port.";
+"下载的 IPA 与 GitHub 公布的 SHA-256 不一致，请刷新源后重试。" = "The IPA does not match the SHA-256 digest published by GitHub. Refresh the source and try again.";
+"未找到公开的 GitHub Release，请检查仓库地址或版本标签。" = "No public GitHub release found. Check the repository URL or release tag.";
+"这个 GitHub Release 含有多个应用标识相同的 IPA，无法自动选择。" = "This release has multiple IPAs with the same bundle ID. AutoSign cannot choose one automatically.";
+"GitHub Release {0} 没有可下载的 IPA 附件。" = "GitHub release {0} has no downloadable IPA assets.";
+"无法读取 GitHub 附件中的 IPA 信息，请检查安装包是否有效。" = "Unable to read the IPA metadata from GitHub. Check that the archive is valid.";
