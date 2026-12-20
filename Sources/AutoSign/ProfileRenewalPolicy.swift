@@ -7,7 +7,7 @@ enum ProfileRenewalPolicy {
 
     static func validate(original: ProvisioningProfile, renewed: ProvisioningProfile,
                          bundleID: String, deviceUDID: String, requestedAt: Date, now: Date = Date(),
-                         requireExtendedExpiry: Bool = false) throws {
+                         requireExtendedExpiry: Bool = false, increasedMemoryLimit: Bool = false) throws {
         guard renewed.teamIdentifier == original.teamIdentifier,
               SigningService.profileSupports(renewed.applicationIdentifier, bundleID: bundleID) else {
             throw AutoSignError.invalidProfile(L10n.tr("新描述文件的签名团队或应用标识不匹配，已停止覆盖安装。"))
@@ -15,6 +15,7 @@ enum ProfileRenewalPolicy {
         guard renewed.provisionsAllDevices || renewed.provisionedDevices.contains(deviceUDID) else {
             throw AutoSignError.invalidProfile(L10n.tr("新描述文件仍未包含目标设备，请检查签名账号的设备注册状态。"))
         }
+        try renewed.validateMemoryLimit(requested: increasedMemoryLimit)
         guard renewed.uuid != original.uuid,
               let created = renewed.creationDate,
               created >= requestedAt.addingTimeInterval(-120),

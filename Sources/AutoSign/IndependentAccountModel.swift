@@ -81,6 +81,7 @@ final class IndependentAccountModel: ObservableObject {
     private var configurationLoadFailed = false
     private var verificationReply: ((String?) -> Void)?
     private var verificationTimeout: Task<Void, Never>?
+    private var verificationSubmitted = false
 
     nonisolated static var isEnabled: Bool { UserDefaults.standard.bool(forKey: enabledKey) }
 
@@ -178,6 +179,7 @@ final class IndependentAccountModel: ObservableObject {
         let email = email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !email.isEmpty, !password.isEmpty else { status = L10n.tr("请输入 Apple 账号和密码。"); return false }
         isBusy = true
+        verificationSubmitted = false
         defer { isBusy = false; finishVerification(nil) }
         do {
             let lock = try SigningOperationLock()
@@ -191,7 +193,8 @@ final class IndependentAccountModel: ObservableObject {
             guard !teams.isEmpty else { throw AutoSignError.command(L10n.tr("此 Apple 账号没有可用的开发者团队，请先在 Apple 开发者网站完成免费账号设置。")) }
             let credentials = AppleAccountCredentials(email: email, password: password, dsid: session.dsid,
                 authToken: session.authToken, firstName: account.firstName, lastName: account.lastName, authenticatedAt: Date(),
-                authenticationProvider: LocalAnisetteProvider.providerID)
+                authenticationProvider: LocalAnisetteProvider.providerID,
+                developerIdentity: try DeveloperSessionIdentity.capture(from: session))
             let value = IndependentAccountSummary(email: email, name: account.name,
                 teams: teams.map { IndependentTeam(id: $0.identifier, name: $0.name, isFree: $0.type == .free) },
                 authenticatedAt: credentials.authenticatedAt)
@@ -204,11 +207,9 @@ final class IndependentAccountModel: ObservableObject {
             status = L10n.tr("登录成功；已启用独立签发和锁屏续签。请完成一次锁屏真机验证。")
             return true
         } catch {
-            if Self.appleErrorCode(error) == -80045 {
-                status = WindowsAnisetteProvider.configuredURL == nil
-                    ? L10n.tr("Apple 拒绝了当前设备认证（-80045）。请展开“设备认证服务（高级）”，配置 Windows 认证服务后重试。原账号和签名保留。")
-                    : L10n.tr("Apple 拒绝了 Windows 设备认证（-80045）。上游也报告部分账号仍失败，请稍后重试；原账号和签名保留。")
-            } else { status = error.localizedDescription }
+            status = AppleAuthenticationFailure.message(for: error,
+                usingWindowsService: WindowsAnisetteProvider.configuredURL != nil,
+                verificationSubmitted: verificationSubmitted)
             return false
         }
     }
@@ -237,6 +238,7 @@ final class IndependentAccountModel: ObservableObject {
     func submitVerification(_ code: String) {
         let code = code.trimmingCharacters(in: .whitespacesAndNewlines)
         guard code.count == 6, code.allSatisfy(\.isNumber) else { status = L10n.tr("请输入六位验证码。"); return }
+        verificationSubmitted = verificationSubmitted || verificationReply != nil
         finishVerification(code)
         status = L10n.tr("正在验证…")
     }

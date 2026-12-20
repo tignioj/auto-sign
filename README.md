@@ -1,8 +1,8 @@
 # AutoSign
 
-AutoSign 是一个原生 macOS 图形工具，用自己的 Apple 开发者身份，为应用源中的 `.ipa` 重新签名并安装到自己的 iPhone 或 iPad。支持跨源批量安装、按设备和应用自动续签，以及通过 [AutoSign Store](https://github.com/tignioj/auto-sign-store) 手机客户端安装、更新和刷新签名。
+AutoSign 是一个原生 macOS 图形工具，用自己的 Apple 开发者身份，为本地或应用源中的 `.ipa` 重新签名并安装到自己的 iPhone 或 iPad。支持跨源批量安装、按设备和应用自动续签，以及通过 [AutoSign Store](https://github.com/tignioj/auto-sign-store) 手机客户端安装、更新和刷新签名。
 
-当前源码版本为 **1.12.0（build 23）**。安装和续签由 Mac 完成，手机端无需输入 Apple ID 或保存签名证书。支持简体中文 / English 即时切换，界面及后台续签提示跟随所选语言。已完成的真机验证及其范围见[描述文件续签真机验证](docs/profile-refresh-verification.md)。
+当前源码版本为 **1.12.4（build 27）**。安装和续签由 Mac 完成，手机端无需输入 Apple ID 或保存签名证书。支持简体中文 / English 即时切换，界面及后台续签提示跟随所选语言。已完成的真机验证及其范围见[描述文件续签真机验证](docs/profile-refresh-verification.md)。
 
 ## 使用前准备
 
@@ -73,12 +73,12 @@ AutoSign 支持 **简体中文 / English**，默认跟随系统语言；其他�
 
 | 页面 | 内容 |
 | --- | --- |
-| 安装应用 | 选择目标设备、浏览源中的应用、多选安装或续签、查看本次处理结果 |
+| 安装应用 | 选择目标设备、安装本地 IPA、从应用源多选安装或续签、查看本次处理结果 |
 | 应用源 | 添加、刷新、移除订阅，跳转浏览源中的应用 |
 | 设备管理 | 按 iPhone / iPad 浏览设备、选择设备、移除与恢复设备、USB 配对与开发者模式提示 |
 | 自动续签 | 后台任务和启动验证开关、各设备应用的到期时间与续签记录 |
 | 手机连接 | AutoSign Store 局域网服务、连接地址、配对密钥及源更新检查 |
-| 签名设置 | 多账号登录、新安装账号与团队选择、Xcode 账号状态、签名证书、描述文件 |
+| 签名设置 | 多账号登录、新安装账号与团队选择、Xcode 账号状态、导出签名证书、描述文件 |
 | 使用指南 | 首次使用、Windows Anisette v3 服务启动、无线连接、开发者信任及设备注册说明 |
 
 切换页面保留本次应用选择、搜索条件及操作进度。左下角始终显示操作状态，点击可返回安装页；安装页提供设备和签名设置的快捷入口。
@@ -90,6 +90,26 @@ AutoSign 支持 **简体中文 / English**，默认跟随系统语言；其他�
 1.12.0 支持新版 Xcode 的设备 JSON 结构，设备列表通过真实设备请求核对已配对设备的在线状态，避免把空闲隧道误判为离线，或把缓存中的已连接状态当作实际可用。CoreDevice 描述文件通道对同一已配对设备的暂时未就绪状态最多尝试三次；设备身份、配对状态或隧道地址无效时停止操作。系统更新后若仍持续不可达，可先在 Xcode 检查设备连接；能 ping 通设备只说明 IP 网络可达，不代表开发者配对通道可用。
 
 点击 **安装所选应用**，会逐个重新检查最新源、下载并验证 IPA，为每个应用生成独立的描述文件后签名安装。点击 **续签所选应用**，则使用这台设备已有安装记录中的原始 IPA、应用标识及团队，只刷新签名，不自动升级；所选应用必须都已在该设备安装。每个应用分别显示进度、结果、到期时间或错误，某个应用失败后继续处理其余应用。处理期间锁定设备及应用选择，并暂停源更新。
+
+### 导出签名证书供 S2Arm 导入
+
+1. 在 Mac 打开 **签名设置 → 更多设置 → 导出签名证书…**。从 **安装记录** 选择目标设备上的 S2Arm，核对设备名、Team ID 和证书指纹。只有一条 S2Arm 记录时会自动选中，多台设备装有 S2Arm 时优先匹配当前设备。
+2. 设置至少 8 位的独立强密码并确认，点击 **保存 .p12…** 选择位置。如果 macOS 请求访问私钥，请核对应用和证书后授权。
+3. 点击 **在 Finder 中显示**，将文件安全传到自己的 iPad 或 iPhone。在 S2Arm 打开 **齿轮 → 签名证书 → 导入 .p12**，选择文件，输入刚设置的导出密码。
+
+`.p12` 内含签名私钥。请保管好密码，导入完成后删除多余副本。AutoSign 不保存导出密码，也不会通过手机 Store 发送证书。
+
+导出按安装时记录的证书指纹匹配，不会更改默认账号或续签配置。没有安装记录时，可在 **本机证书** 中手动选择原开发证书。如果原证书缺失、已过期或私钥不可导出，请检查原签名 Mac 的钥匙串。AutoSign 不会自动换用同团队的其他证书。
+
+### 为单个应用提高内存上限
+
+以 S2Arm 为例，在 Mac 的 **安装应用** 页选择原设备，勾选 S2Arm，再在 **本次操作的应用** 中勾选该行的 **提高内存上限**，点击 **安装所选应用**。从应用源安装会下载最新版本。要保留当前版本，可在 **本地 IPA** 选择对应版本的原始 IPA，勾选同一选项并点击 **安装 IPA**。无需先卸载。
+
+新应用默认关闭。更改此选项需要覆盖安装一次，仅更新描述文件无法改变已安装的代码签名。后续更新和续签沿用该设备上该应用上次成功安装的设置。关闭时取消勾选并重新安装即可，AutoSign 不会主动撤销团队 App ID 的权限。
+
+独立 Apple 账号和 Xcode 都会为主应用请求 [Increased Memory Limit](https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.developer.kernel.increased-memory-limit)，不为扩展请求该权限。AutoSign 先校验 Apple 签发的描述文件，再读回主应用签名确认权限。授权或签名校验失败时停止安装。仅部分机型支持提高上限，系统仍会根据设备和内存压力限制用量。
+
+支持此选项的手机 Store 连接新版 Mac 后，可以在应用源详情或上传 IPA 的确认页选择 **内存上限**。旧版 Store 发起的更新保留上次安装的设置。
 
 ### 多账号与团队选择
 
@@ -127,9 +147,38 @@ Mac 1.6.0 起，如果 MobileDevice 无法发现已配对的无线设备，会�
 - 免费 Apple ID / Personal Team：保持 Xcode 账号登录、Mac 联网，并确保设备已解锁、信任此 Mac。AutoSign 会请 Xcode 自动注册设备。
 - 付费开发者账号：如果自动注册失败，可在 Apple Developer 的 **Certificates, Identifiers & Profiles → Devices** 中添加 UDID，再重新生成并下载 Development 或 Ad Hoc 描述文件。
 
+## 从 Mac 安装本地 IPA
+
+在 Mac 的 **安装应用** 页确认目标设备。在 **本地 IPA** 中点击 **选择 IPA…**，选中 Mac 上的 `.ipa` 文件，再点击 **安装 IPA**。
+
+首次安装使用当前的签名设置。如果 AutoSign 已在这台设备上管理该应用，覆盖安装会沿用原 Bundle ID 和签名团队。安装成功后，AutoSign 会把原始 IPA 保存到该设备的应用库，供后续续签使用。
+
+### 扩展签名
+
+选择本地 IPA 后，AutoSign 会列出扩展名称、类型、Bundle ID 和处理方式。程序会递归识别 `.appex`、`.xpc` 以及内嵌的 Apple Watch 应用和 App Clip，并读取扩展声明来区分小组件和其他扩展。可在 **安装目标** 中调整选项。
+
+| 只签主应用 | 跳过所有小组件 | 安装内容 |
+| --- | --- | --- |
+| 勾选（默认） | 自动勾选 | 主应用及必需的框架、动态库，不为扩展申请 App ID |
+| 取消 | 勾选 | 跳过 WidgetKit 和旧版 Today 小组件，保留分享、键盘等其他扩展 |
+| 取消 | 取消 | 保留并尝试签名全部扩展 |
+
+这台 Mac 上的本地 IPA、应用源及手机发起的安装共用一个设置。续签沿用上次成功安装的选择。要改变已安装应用的扩展，请调整选项后重新安装。跳过的组件只会从签名用的临时副本中移除，原始 IPA 保持不变。
+
+保留扩展时，AutoSign 优先复用匹配的描述文件，必要时通过主应用的签名团队为扩展申请独立描述文件，可能占用额外 App ID 名额。原应用依赖的共享组等权限仍受团队授权限制。暂不支持独立签名内嵌的 Apple Watch 应用或 App Clip，遇到此类安装包请使用 **只签主应用**。
+
 ## 从应用源安装
 
-打开侧边栏的“应用源”，粘贴 AltStore / SideStore 格式的 JSON 源地址并点击 **添加源**。安装页没有源时，也可点击 **添加应用源** 跳转到此页面。也可以点击 **添加 Kazumi 源** 使用以下地址：
+打开侧边栏的“应用源”，粘贴 AltStore / SideStore JSON 地址或公开的 GitHub 仓库地址，点击 **添加源**。安装页没有源时，也可点击 **添加应用源** 跳转到此页面。
+
+| GitHub 地址示例 | 订阅方式 |
+|---|---|
+| `https://github.com/jhaizhou-ops/S2Arm` | 跟踪最新正式版，末尾加 `/releases` 或 `/releases/latest` 效果相同 |
+| `https://github.com/jhaizhou-ops/S2Arm/releases/tag/v0.8.3` | 只读取该标签的发布包，不自动切换到其他标签 |
+
+GitHub Release 需提供可直接下载的 `.ipa` 附件。AutoSign 优先分段读取 IPA 里的应用名称、Bundle ID、版本、最低系统要求和图标。GitHub API 限流时会尝试读取公开发布页。若同一版本含有多个相同 Bundle ID 的 IPA，请手动下载需要的文件并从本地安装。安装时若 GitHub 提供 SHA-256，AutoSign 会核对完整下载的文件。
+
+点击 **添加 Kazumi 源** 可使用以下 JSON 地址：
 
 ```text
 https://raw.githubusercontent.com/ChouChiu/Kazumi-AltStore-Source/kazumi/generated/apps.json
@@ -201,6 +250,8 @@ macOS 没有通用的本地网络授权查询 API；这里通过短暂发布和�
 
 手机“应用源”与 Mac 共用源订阅，可添加、刷新、移除源，浏览和搜索应用，选择目标设备并发起安装。Mac 先保存任务，再重新检查最新源、下载并验证 IPA、通过独立账号或 Xcode 兼容模式请求匹配的描述文件，然后签名和安装。进度及错误在手机“活动”中显示；手机退出后 Mac 继续执行，重新打开可恢复结果。
 
+支持本地 IPA 安装的 Store 可在“我的应用”选择目标设备，从系统“文件”选择一个 `.ipa` 并确认上传。Mac 接收并校验整个安装包后，使用现有签名设置安装，结果显示在手机“活动”中。两端需支持此功能，单个文件最大 4 GiB。
+
 Mac 保留最近 30 条手机任务；在记录保留期间，相同请求编号和参数返回原任务，不会重复安装。Mac 服务重启后，已完成结果保留，未完成项会标记为中断，需要重新发起，不会自动接着安装。
 
 首次安装采用 Mac“签名设置”选定的账号与团队，为应用生成独立的团队专属 Bundle ID；不会复用 Store 的明确标识覆盖 Store。升级受管理应用保留原标识和团队，后续刷新继续使用已安装版本的原始 IPA。手机不需要输入 Apple ID 或持有证书。两端均需更新；本地构建不更新公开源或 GitHub Release。
@@ -217,7 +268,17 @@ Mac 保留最近 30 条手机任务；在记录保留期间，相同请求编号
 
 ### 独立 Apple 账号与锁屏续签
 
+1.12.1 起，登录失败时会附带认证步骤与可用的 HTTP、Apple 错误码及 `hsc`，区分登录握手、验证码校验和开发者令牌获取。诊断行仅显示固定步骤和数字，不记录密码、验证码、认证头或响应正文。`-80046` 是 Apple 返回的认证错误，不能单凭它判断密码错误或账号数量限制；HTTP 503 也不能单独证明 Apple 全站故障。输入验证码后仍可能在后续认证或令牌获取时失败，排查时请保留完整诊断行。此改动增强排错信息，不保证解决 Apple 的认证拒绝。
+
+1.12.2 将 GrandSlam 登录与 Windows 设备认证注册中的 Apple XML 请求改用 `Content-Type: text/xml`，适配上游报告的网关兼容问题。仅开发者令牌请求（`apptokens`）收到 HTTP 502/503/504 时最多重试两次，默认间隔 2 秒和 4 秒；遵守 `Retry-After`，要求等待超过 15 秒时停止自动重试。此网络重试机制不处理密码认证、验证码提交、HTTP 429、网络异常及 Apple 业务错误（例如 `-80046`）；后者的定向兼容处理见下文。现有服务、设备身份和各账号会话保留。实现依据：[Apparition 作者的请求格式排查](https://blog.illixion.com/2026/10/sideloading-error-80046/#update-30-october-it-was-the-content-type)、[iloader 令牌阶段重试实测](https://github.com/nab138/iloader/issues/971)；本项目的目标账号真实登录仍需验证，不能将上游成功视为本机已修复。
+
 AutoSign 1.9.0 在“签名设置”提供独立 Apple 账号登录，使用 AltStore 的 AltSign 登录和签发流程，支持免费 Personal Team。在 AutoSign 界面输入 Apple 账号、密码和六位双重验证码；成功后，属于该账号团队的手机请求、手动续签与后台任务可直接向 Apple 签发描述文件，无需读取 Xcode 的账号凭据。当前支持同时保存多个账号，并按应用团队选择对应凭据。已有应用严格沿用各自记录中的团队、标识和证书；新应用使用所选团队。不会为腾出额度自动撤销其他证书，免费账号的证书、App ID、设备和应用数量限制仍由 Apple 执行。
+
+1.12.3 针对已完成密码认证、但 `apptokens` 返回 Apple `-80046` 的情况加入一次令牌兼容尝试：Windows / Android 来源保持原来的认证、设备身份及 ADI 数据，仅为开发者令牌请求使用 macOS 客户端描述与匹配的 User-Agent；密码、验证码流程不重新执行。兼容成功的令牌按账号保存客户端描述及 User-Agent，并用于该会话后续开发者请求、重启恢复和后台续签；已有普通会话保持原行为。兼容失败时诊断行显示 **macOS 令牌兼容**，不会无限切换或重试业务拒绝。该策略参考 [Apparition 的令牌阶段实现与实测](https://blog.illixion.com/2026/10/sideloading-error-80046/#fixing-a-tool-that-signs-in)，其公开测试主要覆盖 Android 认证数据。本机目标账号在 Windows 来源的兼容分支仍返回 `HTTP=200 / Apple=-22410 / hsc=200`，尚未完成登录；同账号可在 Xcode 登录并显示团队。
+
+1.12.4 补齐登录请求 `cpd` 中遗漏的本地用户标识（`X-Apple-I-MD-LU`）、路由信息（整数 `X-Apple-I-MD-RINFO`）、客户端时间、时区和地区，并让 `loc` 使用同一设备的地区。字段全部来自当前设备认证数据，统一用于 `init`、`complete` 和 `apptokens`，也适用于令牌兼容分支；不生成额外硬件身份、不重置 ADI，也不增加业务错误重试。字段依据：[AltServer-Windows 的令牌请求实现](https://github.com/rileytestut/AltServer-Windows/blob/41fb42bc78056f59e64566f7561ba405ef59b5d9/AltSign/AppleAPI%2BAuthentication.cpp#L619-L635)。2026-11-07 的目标账号实际重试仍在兼容分支返回 `HTTP=200 / Apple=-22410 / hsc=200`，字段补齐没有解决此次登录。另以独立 CryptoKit HMAC-SHA256 对照真实 corecrypto 校验函数，20 组合成向量全部相同，真实请求构造的 XML 往返也保持字段类型与字节；未发现可解释本次错误的令牌计算差异。`HTTP=200 / hsc=200` 仍须检查 Apple 错误码，不能视作登录成功。
+
+开发诊断 `--probe-local-authentication` 仅在显式传入时运行：读取已有 Android 认证组件，使用独立临时身份、正确的 Android 客户端描述及 `text/xml`，向 Apple 发起一次虚构 `.invalid` 账号认证预检。它不加载已保存账号或设备身份，输出仅含步骤、状态码和布尔结果；不会证明真实账号的令牌可用。2026-11-07 在本机 macOS 27.2 的结果为设备认证数据生成成功、虚构账号 `init` 返回 HTTP 503，因此暂未将这条来源切换给目标账号。
 
 1.9.3 同时查询统一的 Apple Development（`DEVELOPMENT`）与旧 iOS Development（`IOS_DEVELOPMENT`）证书，按公钥证书指纹匹配本机可用签名身份，优先复用已有私钥及 AutoSign 保存的证书。证书由 Xcode 创建也可复用，不依据证书显示名称推断团队。如果 Apple 返回 7460 且仍无匹配私钥，会提示从原签名 Mac 导入 `.p12`，不会自动撤销现有证书。`--verify-independent-account` 只读诊断会报告服务器证书数量、公开指纹及本机是否可复用，不输出私钥或账号凭据。
 
@@ -229,7 +290,7 @@ AutoSign 1.9.0 在“签名设置”提供独立 Apple 账号登录，使用 Alt
 
 本机和自托管设备身份、ADI 数据均保存在钥匙串；不同服务分别保存身份，读取失败不重置。签入后更换服务需先退出所有独立账号，再逐个重新登录。组件缓存位于 `AutoSign/Anisette/Libraries/`，不包含账号密码。2026-10-16 已在 macOS 27.0.1、Apple 芯片 Mac 上完成免费账号真实登录，以及插电灭屏、锁屏期间两款 iPhone 应用续签：2/2 成功，均仅更新描述文件并通过设备逐字节读回校验，新有效期均为 168 小时。本机 Windows 服务重启后，全新 AutoSign 进程也在锁屏状态下恢复钥匙串凭据并验证 Apple 会话。详见 [真机验证记录](docs/profile-refresh-verification.md)。1.9.3 已使用原有开发证书在 iPad Pro 11 M5（iPadOS 27.0.1）首次安装 AutoSign Store 成功；用户完成设备上的开发者信任后，全新进程启动及两秒存活验证通过，服务器三张证书的指纹均保持不变。其他系统版本、Intel 构建及新账号首次签发证书尚未验证。
 
-构建及测试前运行 `./Scripts/prepare-native-auth.sh`，下载锁定版本的 AltSign / AnisetteKit 并构建认证所需的密码库。该脚本为上游 AltSign 的 CAltSign 和 ldid 静态目标补齐 OpenSSL 依赖，恢复其 manifest 预期的头文件布局，并修正一处 Intel 编译器拒绝的 BOOL 失败回调；不改变认证协议。随后运行 `swift test` 或 `./Scripts/build-app.sh`。依赖版本固定在 `Package.resolved`。AltSign、AnisetteKit、Unicorn、OpenSSL 与 corecrypto 各自保留其上游许可；分发需同时遵循相应许可与源码要求。
+构建及测试前运行 `./Scripts/prepare-native-auth.sh`，下载锁定版本的 AltSign / AnisetteKit 并构建认证所需的密码库。该脚本为上游 AltSign 的 CAltSign 和 ldid 静态目标补齐 OpenSSL 依赖，恢复其 manifest 预期的头文件布局，修正一处 Intel 编译器拒绝的 BOOL 失败回调，并应用认证诊断、XML 请求格式、令牌阶段有限重试和客户端标识兼容补丁。随后运行 `swift test` 或 `./Scripts/build-app.sh`。依赖版本固定在 `Package.resolved`。AltSign、AnisetteKit、Unicorn、OpenSSL 与 corecrypto 各自保留其上游许可；分发需同时遵循相应许可与源码要求。
 
 ### 本机 Windows Anisette v3 服务
 
@@ -312,6 +373,7 @@ curl --fail http://127.0.0.1:6969/v3/client_info
 
 ```sh
 ./Scripts/prepare-native-auth.sh
+python3 -B -m unittest discover -s Scripts/tests
 swift test
 ```
 

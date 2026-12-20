@@ -7,7 +7,12 @@ final class AppModel: ObservableObject {
     @Published var deviceKind: DeviceKind = .iPhone
     @Published var devices: [AppleDevice] = []
     @Published private(set) var removedDevices: [RemovedDevice]
-    @Published private(set) var selectedDeviceID: String?
+    @Published private(set) var selectedDeviceID: String? {
+        didSet {
+            if selectedDeviceID != oldValue { memoryLimitOverrides.removeAll() }
+        }
+    }
+    @Published private var memoryLimitOverrides: [String: Bool] = [:]
     @Published private(set) var selectedApps: [SourceAppSelection] = []
     @Published private(set) var managedApps: [String: StoreRecord] = [:]
     @Published private(set) var availableUpdates: [StoreAppUpdate] = []
@@ -26,6 +31,7 @@ final class AppModel: ObservableObject {
     let sourceLibrary: SourceLibraryModel
     private let preferences: UserDefaults
     private let dependencies: DeviceAppBatch.Dependencies
+    private let isStoreBusy: @MainActor () -> Bool
     static let selectedDevicePreferenceKey = "installationDeviceUDID"
 
     @Published var accountStatus = AccountStatus()
@@ -77,7 +83,10 @@ final class AppModel: ObservableObject {
         if let device = selectedDevice {
             do {
                 let apps = try await DeviceAppBatch.managedApps(on: device, dependencies: dependencies)
-                if selectedDevice?.udid == device.udid { managedApps = apps }
+                if selectedDevice?.udid == device.udid {
+                    managedApps = apps
+                    memoryLimitOverrides = memoryLimitOverrides.filter { apps[$0.key]?.increasedMemoryLimit != $0.value }
+                }
             } catch {
                 if selectedDevice?.udid == device.udid {
                     managedApps = [:]
@@ -148,8 +157,15 @@ final class AppModel: ObservableObject {
         preferences.set(xcodeTeamAliases, forKey: Self.xcodeTeamAliasesKey)
     }
 
+    private func canStartDeviceOperation(requiresIdleCatalog: Bool = true) -> Bool {
+        selectedDevice?.isReadyForInstallation == true && !isBusy && !isStoreBusy()
+            && sourceLibrary.canBeginDeviceOperation(requiresIdleCatalog: requiresIdleCatalog)
+    }
+
+    var canInstallLocalIPA: Bool { canStartDeviceOperation(requiresIdleCatalog: false) }
+
     var canInstall: Bool {
-        selectedDevice?.isReadyForInstallation == true && !selectedApps.isEmpty
+        canStartDeviceOperation() && !selectedApps.isEmpty
             && selectedApps.allSatisfy { selection in
                 sourceLibrary.sources.contains { source in
                     source.id == selection.sourceURL
@@ -157,20 +173,36 @@ final class AppModel: ObservableObject {
                 }
             }
             && (hasNewInstallSigningConfiguration || selectedApps.allSatisfy { managedApps[$0.id] != nil })
-            && !isBusy && !sourceLibrary.isBusy
     }
     var canRefreshApps: Bool {
-        selectedDevice?.isReadyForInstallation == true && !selectedApps.isEmpty
-            && selectedApps.allSatisfy { managedApps[$0.id] != nil }
-            && !isBusy && !sourceLibrary.isBusy
+        canStartDeviceOperation() && !selectedApps.isEmpty
+            && selectedApps.allSatisfy { managedApps[$0.id] != nil && memoryLimitOverrides[$0.id] == nil }
+    }
+
+    // A previously signed IPA may already have the installed, team-specific ID.
+    private func sourceID(for bundleID: String) -> String {
+        if managedApps[bundleID] != nil { return bundleID }
+        return managedApps.first { $0.value.app.bundleIdentifier == bundleID }?.key ?? bundleID
+    }
+
+    func increasedMemoryLimit(for bundleID: String) -> Bool {
+        let id = sourceID(for: bundleID)
+        return memoryLimitOverrides[id] ?? managedApps[id]?.increasedMemoryLimit ?? false
+    }
+
+    func setIncreasedMemoryLimit(_ enabled: Bool, for bundleID: String) {
+        guard !isBusy, selectedDevice != nil else { return }
+        let id = sourceID(for: bundleID)
+        memoryLimitOverrides[id] = enabled == (managedApps[id]?.increasedMemoryLimit ?? false) ? nil : enabled
     }
 
     init(performInitialRefresh: Bool = true, preferences: UserDefaults = .standard,
          sourceLibrary: SourceLibraryModel? = nil, dependencies: DeviceAppBatch.Dependencies = .init(),
-         initialXcodeTeams: [XcodeSigningTeam] = []) {
+         initialXcodeTeams: [XcodeSigningTeam] = [], isStoreBusy: @escaping @MainActor () -> Bool = { false }) {
         self.preferences = preferences
         self.sourceLibrary = sourceLibrary ?? .shared
         self.dependencies = dependencies
+        self.isStoreBusy = isStoreBusy
         xcodeTeams = initialXcodeTeams
         selectedXcodeTeamID = preferences.string(forKey: XcodeSigningTeams.selectedTeamKey) ?? ""
         xcodeTeamAliases = preferences.dictionary(forKey: Self.xcodeTeamAliasesKey) as? [String: String] ?? [:]
@@ -393,22 +425,46 @@ final class AppModel: ObservableObject {
 
     @discardableResult
     func perform(_ operation: DeviceAppOperation) -> Task<Void, Never>? {
-        guard operation == .install ? canInstall : canRefreshApps,
-              let device = selectedDevice, sourceLibrary.beginDeviceOperation() else { return nil }
-        let selections = selectedApps
-        operationItems = selections.map {
+        guard operation == .install ? canInstall : canRefreshApps, let device = selectedDevice,
+              sourceLibrary.beginDeviceOperation() else { return nil }
+        let selections = selectedApps.map {
+            SourceAppSelection(sourceURL: $0.sourceURL, app: $0.app, increasedMemoryLimit: memoryLimitOverrides[$0.id])
+        }
+        let items = selections.map {
             RefreshItem(id: $0.id, name: $0.app.name, state: .queued, message: L10n.tr("等待\(operation.title)"))
         }
+        return perform(operation, on: device, items: items) { [self] progress in
+            await DeviceAppBatch.run(selections, operation: operation, on: device, library: sourceLibrary,
+                                     preferences: preferences, dependencies: dependencies, itemChanged: progress)
+        }
+    }
+
+    @discardableResult
+    func installLocalIPA(at url: URL, bundleID: String? = nil) -> Task<Void, Never>? {
+        guard canInstallLocalIPA, let device = selectedDevice,
+              sourceLibrary.beginDeviceOperation(requiresIdleCatalog: false) else { return nil }
+        let item = RefreshItem(id: UUID().uuidString, name: url.lastPathComponent, state: .queued, message: L10n.tr("等待安装"))
+        let options = IPAInstallOptions(expectedBundleIdentifier: bundleID,
+            increasedMemoryLimit: bundleID.flatMap { memoryLimitOverrides[sourceID(for: $0)] })
+        return perform(.install, on: device, items: [item]) { [self] progress in
+            let result = await DeviceAppBatch.installLocalIPA(at: url, item: item, on: device, preferences: preferences,
+                                                             options: options, dependencies: dependencies, itemChanged: progress)
+            return [result]
+        }
+    }
+
+    private func perform(_ operation: DeviceAppOperation, on device: AppleDevice, items: [RefreshItem],
+                         run: @escaping @MainActor (@escaping @MainActor @Sendable (RefreshItem) -> Void) async -> [RefreshItem]) -> Task<Void, Never> {
+        operationItems = items
         // Reserve the interface synchronously so a second click cannot start another batch.
         stage = .preparing
-        detail = L10n.tr("正在为 \(device.name) \(operation.title) \(selections.count) 个应用…")
+        detail = L10n.tr("正在为 \(device.name) \(operation.title) \(items.count) 个应用…")
         return Task { [self] in
             defer {
                 sourceLibrary.endDeviceOperation()
                 reconcileSelectedApps()
             }
-            let results = await DeviceAppBatch.run(selections, operation: operation, on: device,
-                library: sourceLibrary, preferences: preferences, dependencies: dependencies) { [weak self] item in
+            let results = await run { [weak self] item in
                 guard let self, let index = self.operationItems.firstIndex(where: { $0.id == item.id }) else { return }
                 self.operationItems[index] = item
                 self.detail = "\(device.name) · \(item.name)：\(item.message)"
@@ -429,7 +485,7 @@ final class AppModel: ObservableObject {
                 success: completed > 0, preferences: preferences)
             await refreshDashboard()
             stage = failures.isEmpty ? .finished : .failed(failures.map(\.message).joined(separator: "；"))
-            detail = L10n.tr("\(device.name)：\(operation.title)完成 \(completed)/\(selections.count) 个应用")
+            detail = L10n.tr("\(device.name)：\(operation.title)完成 \(completed)/\(items.count) 个应用")
                 + (failures.isEmpty ? "" : L10n.tr("，\(failures.count) 个失败，详见处理结果"))
         }
     }

@@ -8,6 +8,7 @@ struct SigningSettingsView: View {
     @ObservedObject var independentAccount: IndependentAccountModel
     @State private var accountEditor: AccountEditor?
     @State private var labelEditor: SigningAccountChoice?
+    @State private var showCertificateExport = false
     @State private var showAdvanced = false
     @State private var showAlternativeXcode = false
     @State private var managementMessage: String?
@@ -56,6 +57,9 @@ struct SigningSettingsView: View {
             XcodeAccountLabelSheet(choice: choice) { value in
                 model.setXcodeTeamAlias(value, for: choice.teamID)
             }
+        }
+        .sheet(isPresented: $showCertificateExport) {
+            SigningCertificateExportSheet(devices: model.devices, selectedDeviceUDID: model.selectedDevice?.udid)
         }
     }
 
@@ -193,6 +197,15 @@ struct SigningSettingsView: View {
 
     private var advancedSection: some View {
         AppCard(title: L10n.tr("更多设置"), symbol: "slider.horizontal.3") {
+            HStack(spacing: 12) {
+                Button { showCertificateExport = true } label: {
+                    Label(L10n.tr("导出签名证书…"), systemImage: "square.and.arrow.up")
+                }
+                .disabled(isBusy)
+                Text(L10n.tr("将证书和私钥保存为加密的 .p12 文件，供 S2Arm 等应用导入。"))
+                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            Divider()
             DisclosureGroup(L10n.tr("证书与手动签名（高级）"), isExpanded: $showAdvanced) {
                 VStack(alignment: .leading, spacing: 16) {
                     Text(L10n.tr("安装时会自动匹配证书和描述文件，通常无需修改。"))

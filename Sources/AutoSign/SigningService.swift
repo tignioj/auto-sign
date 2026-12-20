@@ -60,13 +60,16 @@ enum SigningService {
         for device: AppleDevice,
         forceRefresh: Bool,
         bundleIdentifier: String? = nil,
+        increasedMemoryLimit: Bool? = nil,
         statusChanged: @escaping @MainActor @Sendable (String) -> Void
     ) async throws -> URL {
         let operationLock = try SigningOperationLock()
         defer { withExtendedLifetime(operationLock) {} }
         let profile = try await readProfile(at: profileURL)
         let deviceMissing = !profile.provisionsAllDevices && !profile.provisionedDevices.contains(device.udid)
-        guard profileNeedsRefresh(profile, for: device.udid, forceRefresh: forceRefresh) else {
+        let needsMemoryLimit = increasedMemoryLimit ?? profile.allowsIncreasedMemoryLimit
+        guard profileNeedsRefresh(profile, for: device.udid, forceRefresh: forceRefresh)
+                || (needsMemoryLimit && !profile.allowsIncreasedMemoryLimit) else {
             return profileURL
         }
         guard let bundleID = bundleIdentifier ?? explicitBundleIdentifier(from: profile.applicationIdentifier),
@@ -87,17 +90,20 @@ enum SigningService {
         await statusChanged(refreshMessage)
         return try await generateProfile(for: device, bundleIdentifier: bundleID, seed: profile,
                                         requireExtendedExpiry: forceRefresh,
+                                        increasedMemoryLimit: needsMemoryLimit,
                                         statusChanged: statusChanged)
     }
 
     static func requestProfile(for device: AppleDevice, bundleIdentifier bundleID: String,
                                seed profile: ProvisioningProfile,
                                preferXcode: Bool = false,
+                               increasedMemoryLimit: Bool = false,
                                statusChanged: @escaping @MainActor @Sendable (String) -> Void) async throws -> URL {
         let operationLock = try SigningOperationLock()
         defer { withExtendedLifetime(operationLock) {} }
         return try await generateProfile(for: device, bundleIdentifier: bundleID, seed: profile,
-                                         preferXcode: preferXcode, statusChanged: statusChanged)
+                                         preferXcode: preferXcode, increasedMemoryLimit: increasedMemoryLimit,
+                                         statusChanged: statusChanged)
     }
 
     @MainActor
@@ -111,13 +117,19 @@ enum SigningService {
                                         seed profile: ProvisioningProfile,
                                         requireExtendedExpiry: Bool = false,
                                         preferXcode: Bool = false,
+                                        increasedMemoryLimit: Bool = false,
+                                        minimumExpiration: Date? = nil,
                                         statusChanged: @escaping @MainActor @Sendable (String) -> Void) async throws -> URL {
         guard isValidBundleIdentifier(bundleID), !profile.teamIdentifier.isEmpty else {
             throw AutoSignError.invalidProfile(L10n.tr("应用标识或签名团队无效。"))
         }
+        if increasedMemoryLimit {
+            await statusChanged(L10n.tr("正在为 \(bundleID) 申请提高内存上限…"))
+        }
         if try await provisioningAccount(forTeamID: profile.teamIdentifier, preferXcode: preferXcode) != nil {
             return try await IndependentProvisioningService.profile(for: device, bundleID: bundleID,
-                original: profile, requireExtendedExpiry: requireExtendedExpiry, statusChanged: statusChanged)
+                original: profile, requireExtendedExpiry: requireExtendedExpiry, increasedMemoryLimit: increasedMemoryLimit,
+                minimumExpiration: minimumExpiration, statusChanged: statusChanged)
         }
         // Check before isolating any cached profiles, then again at each actual
         // invocation in case the screen locked while preparing or retrying.
@@ -136,6 +148,7 @@ enum SigningService {
         let derivedData = appSupport.appendingPathComponent("ProvisioningDerivedData/\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: derivedData, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: derivedData) }
+        let settings = try IncreasedMemoryLimit.xcodeSettings(enabled: increasedMemoryLimit, in: derivedData)
         let requestedAt = Date()
 
         try await DevicePreparationRetry.run {
@@ -147,8 +160,8 @@ enum SigningService {
                     "-configuration", "Debug", "-destination", "id=\(device.udid)",
                     "-derivedDataPath", derivedData.path, "-allowProvisioningUpdates",
                     "-allowProvisioningDeviceRegistration", "DEVELOPMENT_TEAM=\(profile.teamIdentifier)",
-                    "PRODUCT_BUNDLE_IDENTIFIER=\(bundleID)", "build"
-                ]
+                    "PRODUCT_BUNDLE_IDENTIFIER=\(bundleID)"
+                ] + settings + ["build"]
             )
             guard result.status == 0 else {
                 if SigningQuotaError.isDeviceLimit(result.output) {
@@ -169,7 +182,7 @@ enum SigningService {
         let renewed = try await readProfile(at: generated)
         try ProfileRenewalPolicy.validate(original: profile, renewed: renewed, bundleID: bundleID,
                                            deviceUDID: device.udid, requestedAt: requestedAt,
-                                           requireExtendedExpiry: requireExtendedExpiry)
+                                           requireExtendedExpiry: requireExtendedExpiry, increasedMemoryLimit: increasedMemoryLimit)
         let profilesFolder = appSupport.appendingPathComponent("Profiles", isDirectory: true)
         try FileManager.default.createDirectory(at: profilesFolder, withIntermediateDirectories: true)
         let name = SHA256.hash(data: Data((profile.teamIdentifier + ":" + bundleID).utf8))
@@ -220,6 +233,10 @@ enum SigningService {
         expectedBundleIdentifier: String? = nil,
         installedBundleIdentifier: String? = nil,
         sourceURL: String? = nil,
+        extensionMode: ExtensionSigningMode = .mainOnly,
+        increasedMemoryLimit: Bool = false,
+        preferXcode: Bool = false,
+        refreshExtensionIDs: Set<String> = [],
         refreshVerification: RefreshVerificationOptions? = nil,
         stageChanged: @escaping @MainActor @Sendable (InstallStage, String) -> Void
     ) async throws -> URL {
@@ -266,7 +283,6 @@ enum SigningService {
             guard profileSupports(profile.applicationIdentifier, bundleID: installedBundleIdentifier) else {
                 throw AutoSignError.incompatibleProfile(L10n.tr("描述文件不支持原应用标识，已停止覆盖安装。"))
             }
-            try replaceBundleIdentifier(at: app, with: installedBundleIdentifier)
             mainBundleID = installedBundleIdentifier
         }
         if expectedBundleIdentifier != nil, !profileSupports(profile.applicationIdentifier, bundleID: mainBundleID) {
@@ -278,39 +294,26 @@ enum SigningService {
                     L10n.tr("描述文件对应 \(profile.applicationIdentifier)，但应用标识是 \(mainBundleID)。请创建匹配的描述文件。")
                 )
             }
-            try replaceBundleIdentifier(at: app, with: replacement)
             mainBundleID = replacement
         }
 
-        // Always use the actual installation target, including when updating or
-        // re-signing a saved IPA that was originally prepared for another device.
-        try writeStoreDeviceBinding(at: app, deviceUDID: device.udid)
-        await stageChanged(.signing, L10n.tr("正在签名框架与应用主体…"))
-        try FileManager.default.copyItemReplacing(profileURL, to: app.appendingPathComponent("embedded.mobileprovision"))
-        let allFiles = FileManager.default.enumerator(at: app, includingPropertiesForKeys: nil)?.allObjects as? [URL] ?? []
-        let libraries = allFiles.filter { $0.pathExtension == "framework" || $0.pathExtension == "dylib" }
-            .sorted { $0.pathComponents.count > $1.pathComponents.count }
-        for library in libraries {
-            try await codesign(library, identity: identity, entitlementsURL: nil)
-        }
-
-        let nestedBundles = allFiles.filter { ["appex", "xpc"].contains($0.pathExtension.lowercased()) }
-            .sorted { $0.pathComponents.count > $1.pathComponents.count }
-        for bundle in nestedBundles {
-            let bundleID = try bundleIdentifier(at: bundle)
-            guard profileSupports(profile.applicationIdentifier, bundleID: bundleID) else {
-                throw AutoSignError.incompatibleProfile(L10n.tr("描述文件不支持扩展 \(bundleID)。建议使用通配符开发描述文件。"))
+        let signature = try await signApplication(
+            at: app, originalID: originalBundleID, installedID: mainBundleID, in: work,
+            profile: profile, profileURL: profileURL, identity: identity, deviceUDID: device.udid,
+            extensionMode: extensionMode, increasedMemoryLimit: increasedMemoryLimit, stageChanged: stageChanged
+        ) { bundleID in
+            // A background refresh must never register a new extension from
+            // a changed IPA or a legacy install that only used a wildcard.
+            if refreshVerification != nil, !refreshExtensionIDs.contains(bundleID) {
+                throw AutoSignError.incompatibleProfile(L10n.tr("扩展 \(bundleID) 需要独立描述文件，请确认扩展选项后重新安装。"))
             }
-            try FileManager.default.copyItemReplacing(profileURL, to: bundle.appendingPathComponent("embedded.mobileprovision"))
-            let entitlementsURL = try writeEntitlements(profile.entitlements, bundleID: bundleID, in: work)
-            try await codesign(bundle, identity: identity, entitlementsURL: entitlementsURL)
+            // signAndInstall already holds SigningOperationLock.
+            let url = try await generateProfile(for: device, bundleIdentifier: bundleID, seed: profile,
+                preferXcode: preferXcode, minimumExpiration: profile.expirationDate) { message in
+                stageChanged(.preparing, message)
+            }
+            return (url, try await readProfile(at: url))
         }
-
-        let entitlementsURL = try writeEntitlements(profile.entitlements, bundleID: mainBundleID, in: work)
-        try await codesign(app, identity: identity, entitlementsURL: entitlementsURL)
-        _ = try await ProcessRunner.checked(
-            "/usr/bin/codesign", ["--verify", "--deep", "--strict", app.path], context: L10n.tr("签名验证失败。")
-        )
 
         let output = outputIPA ?? uniqueOutputURL(for: ipa)
         try FileManager.default.createDirectory(at: output.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -349,9 +352,117 @@ enum SigningService {
                                        device: device, bundle: app, expiration: profile.expirationDate,
                                        teamIdentifier: profile.teamIdentifier,
                                        sourceBundleIdentifier: originalBundleID, sourceURL: sourceURL,
-                                       signedEntitlements: Data(contentsOf: entitlementsURL),
-                                       extensionBundleIdentifiers: try nestedBundles.map { try bundleIdentifier(at: $0) })
+                                       signedEntitlements: signature.entitlements,
+                                       extensionBundleIdentifiers: signature.extensionIDs, extensionMode: extensionMode)
         return output
+    }
+
+    static func signApplication(
+        at app: URL, originalID: String, installedID: String, in work: URL,
+        profile: ProvisioningProfile, profileURL: URL, identity: SigningIdentity, deviceUDID: String,
+        extensionMode: ExtensionSigningMode = .mainOnly,
+        increasedMemoryLimit: Bool = false,
+        stageChanged: @MainActor @Sendable (InstallStage, String) -> Void,
+        provision: (String) async throws -> (URL, ProvisioningProfile)
+    ) async throws -> (entitlements: Data, extensionIDs: [String]) {
+        try profile.validateMemoryLimit(requested: increasedMemoryLimit)
+        // Removing a bundle also removes its private libraries. Only enumerate
+        // libraries after filtering, and only mutate the extracted working copy.
+        let items = try AppExtensionInfo.scan(in: app)
+        let skipped = extensionMode.skippedPaths(in: items)
+        if !items.isEmpty {
+            await stageChanged(.preparing, L10n.tr("检测到 \(items.count) 个扩展，将跳过 \(skipped.count) 个"))
+        }
+        for item in items.reversed() where skipped.contains(item.id) {
+            try FileManager.default.removeItem(at: app.appendingPathComponent(item.id))
+        }
+        let extensions = try prepareExtensions(items.filter { !skipped.contains($0.id) }, in: app,
+            originalID: originalID, installedID: installedID, profile: profile)
+        if installedID != originalID {
+            try replaceBundleIdentifier(at: app, with: installedID)
+        }
+        // Always use the actual installation target, including when updating or
+        // re-signing a saved IPA that was originally prepared for another device.
+        try writeStoreDeviceBinding(at: app, deviceUDID: deviceUDID)
+        try FileManager.default.copyItemReplacing(profileURL, to: app.appendingPathComponent("embedded.mobileprovision"))
+        var nestedCode: [(bundle: URL, entitlements: URL?)] = []
+        for target in extensions {
+            try Task.checkCancellation()
+            let (url, signingProfile) = if profileSupports(profile.applicationIdentifier, bundleID: target.bundleID) {
+                (profileURL, profile)
+            } else {
+                try await provision(target.bundleID)
+            }
+            guard signingProfile.teamIdentifier == profile.teamIdentifier,
+                  profileSupports(signingProfile.applicationIdentifier, bundleID: target.bundleID),
+                  signingProfile.provisionsAllDevices || signingProfile.provisionedDevices.contains(deviceUDID),
+                  signingProfile.signingCertificateHashes.contains(identity.hash.uppercased()),
+                  !signingProfile.isExpired, signingProfile.expirationDate >= profile.expirationDate else {
+                throw AutoSignError.incompatibleProfile(L10n.tr("扩展 \(target.bundleID) 的描述文件与应用、团队、证书、设备或有效期不匹配。"))
+            }
+            try FileManager.default.copyItemReplacing(url, to: target.bundle.appendingPathComponent("embedded.mobileprovision"))
+            let entitlements = try writeEntitlements(signingProfile.entitlements, bundleID: target.bundleID, in: work)
+            nestedCode.append((target.bundle, entitlements))
+        }
+
+        // An extension can contain a framework, and a framework can contain an
+        // XPC service. Sign each child before the bundle that seals it.
+        await stageChanged(.signing, L10n.tr("正在签名框架与应用主体…"))
+        guard let files = FileManager.default.enumerator(atPath: app.path) else { throw CocoaError(.fileReadCorruptFile) }
+        for case let path as String in files.allObjects where ["framework", "dylib"].contains((path as NSString).pathExtension.lowercased()) {
+            nestedCode.append((app.appendingPathComponent(path), nil))
+        }
+        for target in nestedCode.sorted(by: { $0.bundle.pathComponents.count > $1.bundle.pathComponents.count }) {
+            try Task.checkCancellation()
+            try await codesign(target.bundle, identity: identity, entitlementsURL: target.entitlements)
+        }
+
+        let entitlementsURL = try writeEntitlements(profile.entitlements, bundleID: installedID, in: work,
+                                                   increasedMemoryLimit: increasedMemoryLimit)
+        try await codesign(app, identity: identity, entitlementsURL: entitlementsURL)
+        _ = try await ProcessRunner.checked(
+            "/usr/bin/codesign", ["--verify", "--deep", "--strict", app.path], context: L10n.tr("签名验证失败。")
+        )
+        if increasedMemoryLimit {
+            let actual = work.appendingPathComponent("signed-\(UUID().uuidString).plist")
+            let failure = L10n.tr("主应用签名中未检测到“提高内存上限”权限，已停止安装。")
+            _ = try await ProcessRunner.checked("/usr/bin/codesign",
+                ["--display", "--entitlements", actual.path, "--xml", app.path], context: failure)
+            let data = try Data(contentsOf: actual)
+            guard IncreasedMemoryLimit.isSigned(in: data) else { throw AutoSignError.command(failure) }
+            await stageChanged(.signing, L10n.tr("已验证主应用签名包含“提高内存上限”权限"))
+            return (data, extensions.map(\.bundleID))
+        }
+        return (try Data(contentsOf: entitlementsURL), extensions.map(\.bundleID))
+    }
+
+    private static func prepareExtensions(
+        _ items: [AppExtensionInfo], in app: URL, originalID: String, installedID: String, profile: ProvisioningProfile
+    ) throws -> [(bundle: URL, bundleID: String)] {
+        // Validate every identifier before requesting any additional App IDs.
+        var identifiers: Set<String> = [installedID.lowercased()]
+        return try items.reversed().map { item in
+            let sourceID = item.bundleIdentifier
+            guard !item.isEmbeddedApp else {
+                throw AutoSignError.incompatibleProfile(L10n.tr("暂不支持独立签名内嵌应用 \(sourceID)，请勾选“只签主应用”。"))
+            }
+            let bundle = app.appendingPathComponent(item.id)
+            let bundleID: String
+            if sourceID.hasPrefix(originalID + ".") {
+                bundleID = installedID + sourceID.dropFirst(originalID.count)
+            } else if bundle.pathExtension.lowercased() == "xpc",
+                      profileSupports(profile.applicationIdentifier, bundleID: sourceID) {
+                // Do not register unrelated IDs found inside a downloaded IPA.
+                bundleID = sourceID
+            } else {
+                throw AutoSignError.invalidIPA(L10n.tr("扩展标识 \(sourceID) 与主应用 \(originalID) 不匹配。"))
+            }
+            guard isValidBundleIdentifier(bundleID), identifiers.insert(bundleID.lowercased()).inserted else {
+                throw AutoSignError.invalidIPA(L10n.tr("扩展标识无效或重复：\(bundleID)"))
+            }
+            if sourceID != bundleID { try replaceBundleIdentifier(at: bundle, with: bundleID) }
+            return (bundle, bundleID)
+        }
     }
 
     static func isValidBundleIdentifier(_ value: String) -> Bool {
@@ -419,9 +530,10 @@ enum SigningService {
     }
 
     private static func writeEntitlements(
-        _ wrapped: [String: AnySendable], bundleID: String, in directory: URL
+        _ wrapped: [String: AnySendable], bundleID: String, in directory: URL, increasedMemoryLimit: Bool = false
     ) throws -> URL {
-        let values = wrapped.mapValues(\.value)
+        var values = wrapped.mapValues(\.value)
+        if !increasedMemoryLimit { values.removeValue(forKey: IncreasedMemoryLimit.key) }
         let expanded = expandWildcards(values, bundleID: bundleID)
         let data = try PropertyListSerialization.data(fromPropertyList: expanded, format: .xml, options: 0)
         let url = directory.appendingPathComponent("entitlements-\(UUID().uuidString).plist")
@@ -430,7 +542,14 @@ enum SigningService {
     }
 
     static func expandWildcards(_ value: Any, bundleID: String) -> Any {
-        if let string = value as? String { return string.replacingOccurrences(of: "*", with: bundleID) }
+        if let string = value as? String {
+            // A scoped wildcard like TEAM.com.example.* already includes part of the ID.
+            if string.hasSuffix(".*"), profileSupports(string, bundleID: bundleID),
+               let dot = string.firstIndex(of: ".") {
+                return String(string[...dot]) + bundleID
+            }
+            return string.replacingOccurrences(of: "*", with: bundleID)
+        }
         if let array = value as? [Any] { return array.map { expandWildcards($0, bundleID: bundleID) } }
         if let dictionary = value as? [String: Any] {
             return dictionary.mapValues { expandWildcards($0, bundleID: bundleID) }

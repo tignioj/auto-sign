@@ -72,6 +72,8 @@ elif old in source or source.count(new) != 1:
     raise SystemExit('Pinned AltSign certificate query changed; review development certificate reuse.')
 write_if_changed(api, source)
 PY
+# Patch XML compatibility, bounded developer-token retries, and safe failure metadata.
+python3 Scripts/patch-authentication-diagnostics.py
 # AltSign's Swift package needs its bundled corecrypto archive, which AltServer
 # normally supplies from its Xcode workspace. No Apple account is used here.
 xcodebuild -quiet -project .build/checkouts/AltSign/Dependencies/corecrypto/corecrypto.xcodeproj \

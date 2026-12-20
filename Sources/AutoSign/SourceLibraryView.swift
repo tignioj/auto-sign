@@ -119,10 +119,16 @@ struct SourceLibraryView: View {
             .disabled(library.isBusy || model.isBusy || model.selectedDevice == nil
                       || (app.latestVersion == nil && installed == nil))
             .padding(.top, 14)
-            AsyncImage(url: app.iconURL) { image in
-                image.resizable().scaledToFit()
-            } placeholder: {
-                Image(systemName: "app.fill").font(.system(size: 32)).foregroundStyle(.cyan)
+            Group {
+                if let data = app.iconPNG, let image = NSImage(data: data) {
+                    Image(nsImage: image).resizable().scaledToFit()
+                } else {
+                    AsyncImage(url: app.iconURL) { image in
+                        image.resizable().scaledToFit()
+                    } placeholder: {
+                        Image(systemName: "app.fill").font(.system(size: 32)).foregroundStyle(.cyan)
+                    }
+                }
             }
             .frame(width: 48, height: 48)
             .clipShape(RoundedRectangle(cornerRadius: 10))

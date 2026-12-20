@@ -8,6 +8,8 @@ import Security
 enum IndependentProvisioningService {
     static func profile(for device: AppleDevice, bundleID: String, original: ProvisioningProfile,
                         requireExtendedExpiry: Bool,
+                        increasedMemoryLimit: Bool = false,
+                        minimumExpiration: Date? = nil,
                         preferences: UserDefaults = .standard,
                         statusChanged: @escaping @MainActor @Sendable (String) -> Void) async throws -> URL {
         guard let owner = try IndependentAccountModel.account(forTeamID: original.teamIdentifier, preferences: preferences),
@@ -16,7 +18,7 @@ enum IndependentProvisioningService {
             throw IndependentAccountError.providerChanged
         }
         let anisette = try await LocalAnisetteProvider.fetch(statusChanged: statusChanged)
-        var session = ALTAppleAPISession(dsid: credentials.dsid, authToken: credentials.authToken, anisetteData: anisette)
+        var session = try DeveloperSessionIdentity.restore(credentials: credentials, anisette: anisette)
         var account = makeAccount(credentials)
         let teams: [ALTTeam]
         do { teams = try await AltAppleBridge.teams(account: account, session: session) }
@@ -38,6 +40,7 @@ enum IndependentProvisioningService {
             }
             var refreshed = credentials
             refreshed.dsid = session.dsid; refreshed.authToken = session.authToken; refreshed.authenticatedAt = Date()
+            refreshed.developerIdentity = try DeveloperSessionIdentity.capture(from: session)
             try AppleAccountStore.save(refreshed)
             teams = try await AltAppleBridge.teams(account: account, session: session)
         }
@@ -84,6 +87,14 @@ enum IndependentProvisioningService {
                              team: team, session: session, completionHandler: $0)
             }
         }
+        if increasedMemoryLimit {
+            guard app.bundleIdentifier == bundleID else { throw IndependentAccountError.invalidResponse }
+            try await enableIncreasedMemoryLimit(for: app) { request in
+                try await AltAppleBridge.value {
+                    api.update(request, team: team, session: session, completionHandler: $0)
+                }
+            }
+        }
         let requestedAt = Date()
         var profile: ALTProvisioningProfile = try await AltAppleBridge.value {
             api.fetchProvisioningProfile(for: app, deviceType: type, team: team, session: session, completionHandler: $0)
@@ -91,6 +102,8 @@ enum IndependentProvisioningService {
         // AltStore renews the owned app's profile by deleting its server-side
         // cache and fetching a new one. Installed profiles/assets remain intact.
         if profile.uuid.uuidString == original.uuid || profile.creationDate < requestedAt.addingTimeInterval(-120)
+            || profile.expirationDate < (minimumExpiration ?? .distantPast)
+            || (increasedMemoryLimit && !IncreasedMemoryLimit.granted(profile.entitlements[.increasedMemoryLimit]))
             || (requireExtendedExpiry && profile.expirationDate <= original.expirationDate) {
             guard profile.bundleIdentifier == bundleID, profile.teamIdentifier == team.identifier,
                   profile.identifier != nil else {
@@ -112,7 +125,8 @@ enum IndependentProvisioningService {
         do {
             let renewed = try await SigningService.readProfile(at: candidate)
             try ProfileRenewalPolicy.validate(original: original, renewed: renewed, bundleID: bundleID,
-                deviceUDID: device.udid, requestedAt: requestedAt, requireExtendedExpiry: requireExtendedExpiry)
+                deviceUDID: device.udid, requestedAt: requestedAt, requireExtendedExpiry: requireExtendedExpiry,
+                increasedMemoryLimit: increasedMemoryLimit)
             let name = SHA256.hash(data: Data((original.teamIdentifier + ":" + bundleID).utf8))
                 .map { String(format: "%02x", $0) }.joined()
             let destination = directory.appendingPathComponent("native-\(name.prefix(24)).mobileprovision")
@@ -123,6 +137,24 @@ enum IndependentProvisioningService {
         } catch {
             try? FileManager.default.removeItem(at: candidate)
             throw error
+        }
+    }
+
+    static func enableIncreasedMemoryLimit(for app: ALTAppID, update: (ALTAppID) async throws -> ALTAppID) async throws {
+        guard !IncreasedMemoryLimit.granted(app.features[.increasedMemoryLimit]) else { return }
+        // AltSign sends this feature through bundleIdCapabilities after the legacy update.
+        guard let request = app.copy() as? ALTAppID else { throw IndependentAccountError.invalidResponse }
+        request.features[.increasedMemoryLimit] = true
+        do {
+            let updated = try await update(request)
+            guard updated.identifier == app.identifier, updated.bundleIdentifier == app.bundleIdentifier else {
+                throw IndependentAccountError.invalidResponse
+            }
+            app.features[.increasedMemoryLimit] = true
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            throw AutoSignError.command(L10n.tr("无法为 \(app.bundleIdentifier) 开启“提高内存上限”：\(error.localizedDescription)"))
         }
     }
 

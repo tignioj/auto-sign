@@ -9,6 +9,15 @@ struct AutoSignApp: App {
     @StateObject private var model: AppModel
 
     init() {
+        // Run the opt-in anonymous probe before loading accounts, preferences,
+        // the app model, or any foreground/background services.
+        if ProcessInfo.processInfo.arguments.contains("--probe-local-authentication") {
+            Task { @MainActor in
+                await LocalAuthenticationProbe.run()
+                exit(EXIT_SUCCESS)
+            }
+            dispatchMain()
+        }
         let mode = LaunchMode(arguments: ProcessInfo.processInfo.arguments)
         if mode != .interface { NSApplication.shared.setActivationPolicy(.accessory) }
         do {
@@ -25,7 +34,7 @@ struct AutoSignApp: App {
             exit(EXIT_FAILURE)
         }
         launchMode = mode
-        _model = StateObject(wrappedValue: AppModel(performInitialRefresh: false))
+        _model = StateObject(wrappedValue: AppModel(performInitialRefresh: false, isStoreBusy: { StoreServer.shared.isBusy }))
     }
 
     var body: some Scene {

@@ -118,7 +118,7 @@ private final class UpdateSourceProtocol: URLProtocol, @unchecked Sendable {
                 guard let self, let index = self.records.firstIndex(where: { $0.sourceBundleIdentifier == input.bundleIdentifier }) else {
                     throw AutoSignError.command("Missing fixture")
                 }
-                progress("正在更新测试应用…")
+                progress("正在下载更新…", .init(receivedBytes: 100, totalBytes: nil))
                 if failDemo && input.bundleIdentifier == "com.publisher.demo" { throw AutoSignError.command("下载测试失败") }
                 let old = self.records[index]
                 self.installed.append(input.bundleIdentifier)
@@ -259,6 +259,7 @@ private final class UpdateSourceProtocol: URLProtocol, @unchecked Sendable {
     #expect(result.items[0].state == .failed)
     #expect(result.items[0].expiration == nil)
     #expect(result.items[1].state == .completed)
+    #expect(result.items.allSatisfy { $0.downloadProgress == nil })
     let snapshot = try StoreJSON.decoder().decode(StoreSnapshot.self, from: await harness.call("/v1/status").body)
     #expect(snapshot.availableUpdates?.map(\.id) == ["demo"])
 }

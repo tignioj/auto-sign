@@ -12,6 +12,15 @@ struct StoreRecord: Codable, Sendable {
     var sourceURL: String? = nil
     var signedEntitlements: Data? = nil
     var extensionBundleIdentifiers: [String]? = nil
+    var extensionMode: ExtensionSigningMode? = nil
+    // Older installations stored only whether WidgetKit bundles were removed.
+    var omitWidgets: Bool? = nil
+
+    var refreshExtensionMode: ExtensionSigningMode {
+        if let extensionMode { return extensionMode }
+        if extensionBundleIdentifiers?.isEmpty == true { return .mainOnly }
+        return omitWidgets == true ? .skipWidgets : .includeAll
+    }
 }
 
 /// Shared with the existing launchd process. The flock protects read/modify/write across processes.
@@ -29,10 +38,19 @@ enum StoreLibrary {
         try withLock { try readUnlocked() }
     }
 
+    static func sourceBundleIdentifier(for packageID: String?, sourceURL: String?, existing: StoreRecord?) -> String? {
+        // A previously signed local IPA can already carry the team's rewritten identifier.
+        if sourceURL == nil, let existing, packageID == existing.app.bundleIdentifier, let original = existing.sourceBundleIdentifier {
+            return original
+        }
+        return packageID ?? existing?.sourceBundleIdentifier
+    }
+
     static func recordInstall(ipa: URL, profileURL: URL, identity: SigningIdentity,
                               device: AppleDevice, bundle: URL, expiration: Date, teamIdentifier: String,
                               sourceBundleIdentifier: String? = nil, sourceURL: String? = nil,
-                              signedEntitlements: Data? = nil, extensionBundleIdentifiers: [String]? = nil) throws {
+                              signedEntitlements: Data? = nil, extensionBundleIdentifiers: [String]? = nil,
+                              extensionMode: ExtensionSigningMode = .mainOnly) throws {
         let data = try Data(contentsOf: bundle.appendingPathComponent("Info.plist"))
         guard let info = try PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
               let bundleID = info["CFBundleIdentifier"] as? String else {
@@ -56,10 +74,10 @@ enum StoreLibrary {
             records.removeAll { $0.app.id == id }
             records.append(StoreRecord(app: app, ipaPath: savedIPA.path, profilePath: savedProfile.path,
                                        identityID: identity.id, teamIdentifier: teamIdentifier,
-                                       sourceBundleIdentifier: sourceBundleIdentifier ?? existing?.sourceBundleIdentifier,
+                                       sourceBundleIdentifier: Self.sourceBundleIdentifier(for: sourceBundleIdentifier, sourceURL: sourceURL, existing: existing),
                                        sourceURL: sourceURL ?? existing?.sourceURL,
                                        signedEntitlements: signedEntitlements,
-                                       extensionBundleIdentifiers: extensionBundleIdentifiers))
+                                       extensionBundleIdentifiers: extensionBundleIdentifiers, extensionMode: extensionMode))
             try StoreJSON.encoder().encode(records).write(to: try directory().appendingPathComponent("library.json"), options: .atomic)
         }
     }

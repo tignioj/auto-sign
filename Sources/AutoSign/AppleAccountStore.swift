@@ -12,6 +12,7 @@ struct AppleAccountCredentials: Codable, Sendable {
     var lastName: String
     var authenticatedAt: Date
     var authenticationProvider: String? = nil
+    var developerIdentity: DeveloperSessionIdentity? = nil
 }
 
 /// macOS login-keychain items restricted to AutoSign's code signing requirement.

@@ -1,4 +1,5 @@
 import AutoSignLocalization
+import CryptoKit
 import Foundation
 
 struct AppSourceCatalog: Codable, Sendable {
@@ -12,14 +13,17 @@ struct SourceApp: Codable, Identifiable, Sendable {
     let developerName: String?
     let localizedDescription: String?
     let iconURL: URL?
+    let iconPNG: Data?
     let versions: [SourceAppVersion]
 
     var id: String { bundleIdentifier }
     // AltStore defines the first entry as the latest release, regardless of its date/version number.
     var latestVersion: SourceAppVersion? { versions.first }
+}
 
+extension SourceApp {
     private enum CodingKeys: String, CodingKey {
-        case name, bundleIdentifier, developerName, localizedDescription, iconURL, versions
+        case name, bundleIdentifier, developerName, localizedDescription, iconURL, iconPNG, versions
     }
 
     init(from decoder: any Decoder) throws {
@@ -29,6 +33,7 @@ struct SourceApp: Codable, Identifiable, Sendable {
         developerName = try values.decodeIfPresent(String.self, forKey: .developerName)
         localizedDescription = try values.decodeIfPresent(String.self, forKey: .localizedDescription)
         iconURL = try values.decodeIfPresent(URL.self, forKey: .iconURL)
+        iconPNG = try? values.decode(Data.self, forKey: .iconPNG)
         if let releases = try values.decodeIfPresent([SourceAppVersion].self, forKey: .versions) {
             versions = releases
         } else {
@@ -63,6 +68,7 @@ struct SourceAppVersion: Codable, Sendable {
     let size: Int64?
     let minOSVersion: String?
     let maxOSVersion: String?
+    var gitHubDigest: String? = nil
 
     var displayVersion: String {
         buildVersion.map { "\(version) (\($0))" } ?? version
@@ -105,11 +111,16 @@ struct AppSourceService: Sendable {
     init(session: URLSession = .shared) { self.session = session }
 
     static func sourceURL(from input: String) throws -> URL {
+        let url = try webURL(from: input)
+        return GitHubReleaseSource(url)?.subscriptionURL ?? url
+    }
+
+    private static func webURL(from input: String) throws -> URL {
         guard var components = URLComponents(string: input.trimmingCharacters(in: .whitespacesAndNewlines)),
               let scheme = components.scheme?.lowercased(), ["http", "https"].contains(scheme),
               let host = components.host, !host.isEmpty,
               components.user == nil, components.password == nil else {
-            throw AppSourceError.invalid(L10n.tr("请输入完整的 HTTP 或 HTTPS 源地址，指向 AltStore / SideStore 的 JSON 文件。"))
+            throw AppSourceError.invalid(L10n.tr("请输入完整的 HTTP 或 HTTPS 地址。"))
         }
         components.scheme = scheme
         components.host = host.lowercased()
@@ -140,7 +151,10 @@ struct AppSourceService: Sendable {
         return catalog
     }
 
-    func fetchCatalog(at url: URL) async throws -> AppSourceCatalog {
+    func fetchCatalog(at url: URL, cached: AppSourceCatalog? = nil) async throws -> AppSourceCatalog {
+        if let github = GitHubReleaseSource(url) {
+            return try await github.catalog(using: session, cached: cached)
+        }
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 30)
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         let (data, response) = try await session.data(for: request)
@@ -148,14 +162,28 @@ struct AppSourceService: Sendable {
         return try Self.parseCatalog(data)
     }
 
-    func download(_ version: SourceAppVersion, to directory: URL) async throws -> URL {
-        let url = try Self.sourceURL(from: version.downloadURL.absoluteString)
+    func download(_ version: SourceAppVersion, to directory: URL,
+                  progress: @escaping @MainActor @Sendable (SourceDownloadProgress?) -> Void = { _ in }) async throws -> URL {
+        let url = try Self.webURL(from: version.downloadURL.absoluteString)
         let request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 300)
-        // Stream into a temporary file rather than keeping an entire IPA in memory.
-        let (temporary, response) = try await session.download(for: request)
+        let (temporary, response) = try await downloadFile(for: request, catalogSize: version.size, progress: progress)
         defer { try? FileManager.default.removeItem(at: temporary) }
         try Task.checkCancellation()
         try Self.validateResponse(response)
+        await progress(nil)
+        if let digest = version.gitHubDigest {
+            let handle = try FileHandle(forReadingFrom: temporary)
+            defer { try? handle.close() }
+            var sha = SHA256()
+            while let chunk = try handle.read(upToCount: 1_048_576), !chunk.isEmpty {
+                try Task.checkCancellation()
+                sha.update(data: chunk)
+            }
+            let hash = sha.finalize().map { String(format: "%02x", $0) }.joined()
+            guard "sha256:" + hash == digest else {
+                throw AppSourceError.invalid(L10n.tr("下载的 IPA 与 GitHub 公布的 SHA-256 不一致，请刷新源后重试。"))
+            }
+        }
         try await Self.validateIPA(at: temporary, expectedSize: version.size)
         try Task.checkCancellation()
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -212,11 +240,13 @@ extension AppSourceService {
         let bundleIdentifier: String
         let version: String?
         let buildVersion: String?
+        var extensions: [AppExtensionInfo] = []
     }
 
-    static func packageMetadata(at url: URL) async throws -> PackageMetadata {
+    static func packageMetadata(at url: URL, inspectExtensions: Bool = false) async throws -> PackageMetadata {
         let listing = try await ProcessRunner.checked("/usr/bin/unzip", ["-Z1", url.path], context: L10n.tr("无法读取 IPA。"))
-        let paths = listing.output.split(separator: "\n").map(String.init).filter { path in
+        let entries = listing.output.split(separator: "\n")
+        let paths = entries.map(String.init).filter { path in
             let parts = path.split(separator: "/")
             return parts.count == 3 && parts[0] == "Payload" && parts[1].hasSuffix(".app") && parts[2] == "Info.plist"
         }
@@ -226,7 +256,20 @@ extension AppSourceService {
               let id = info["CFBundleIdentifier"] as? String, SigningService.isValidBundleIdentifier(id) else {
             throw AppSourceError.invalid(L10n.tr("IPA 的应用标识无效。"))
         }
-        return PackageMetadata(bundleIdentifier: id, version: info["CFBundleShortVersionString"] as? String,
-                               buildVersion: info["CFBundleVersion"] as? String)
+        var metadata = PackageMetadata(bundleIdentifier: id, version: info["CFBundleShortVersionString"] as? String,
+                                       buildVersion: info["CFBundleVersion"] as? String)
+        if inspectExtensions {
+            let prefix = path.dropLast("Info.plist".count)
+            for entry in entries where entry.hasPrefix(prefix) && entry.hasSuffix("/Info.plist") {
+                let relative = String(entry.dropFirst(prefix.count).dropLast("/Info.plist".count))
+                guard AppExtensionInfo.isExtensionPath(relative) else { continue }
+                try Task.checkCancellation()
+                let ext = try await ProcessRunner.checked("/usr/bin/unzip", ["-p", url.path, String(entry)],
+                    context: L10n.tr("无法检查原 IPA 的应用扩展。"))
+                metadata.extensions.append(try AppExtensionInfo(path: relative, data: ext.data))
+            }
+            metadata.extensions.sort { $0.id < $1.id }
+        }
+        return metadata
     }
 }

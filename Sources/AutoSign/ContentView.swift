@@ -9,6 +9,8 @@ struct ContentView: View {
     @ObservedObject private var sourceLibrary: SourceLibraryModel
     @State private var selectedPage: AppPage = .install
     @State private var appSearchText = ""
+    @State private var useLocalIPA = false
+    @State private var localIPA: URL?
     @State private var didPrepareInterface = false
     @State private var isResumingNetworkFeatures = false
     @ObservedObject private var localNetwork = LocalNetworkAccess.shared
@@ -123,18 +125,27 @@ struct ContentView: View {
             .font(.callout)
             .help(L10n.tr("更改语言后立即生效，后台续签也会使用此语言。"))
             Button { selectedPage = .install } label: {
+                let transfer = model.operationItems.first { $0.state == .running && $0.downloadProgress != nil }
                 VStack(alignment: .leading, spacing: 8) {
                     HStack(spacing: 7) {
-                        if model.stage.isRunning {
+                        if transfer != nil {
+                            Image(systemName: "arrow.down.circle").foregroundStyle(.cyan)
+                        } else if model.stage.isRunning {
                             ProgressView().controlSize(.small)
                         } else {
                             Circle().fill(statusColor).frame(width: 7, height: 7)
                         }
-                        Text(model.stage.title).font(.callout.weight(.medium))
+                        Text(transfer?.name ?? model.stage.title).font(.callout.weight(.medium)).lineLimit(1)
                         Spacer()
                         Image(systemName: "arrow.up.right").font(.caption)
                     }
-                    Text(L10n.stored(model.detail)).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                    if let download = transfer?.downloadProgress {
+                        ProgressView(value: download.fractionCompleted)
+                            .progressViewStyle(.linear).accessibilityHidden(true)
+                        Text(download.description).font(.caption).monospacedDigit().foregroundStyle(.secondary)
+                    } else {
+                        Text(L10n.stored(model.detail)).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                    }
                 }
                 .padding(12)
                 .background(.white.opacity(0.045), in: RoundedRectangle(cornerRadius: 12))
@@ -193,12 +204,14 @@ struct ContentView: View {
         switch selectedPage {
         case .install:
             InstallAppsView(model: model, sourceLibrary: sourceLibrary, searchText: $appSearchText,
+                useLocalIPA: $useLocalIPA, localIPA: $localIPA,
                 onManageDevices: { selectedPage = .devices },
                 onManageSources: { selectedPage = .sources },
                 onSigningSettings: { selectedPage = .signing })
         case .sources:
             SourceManagementView(library: sourceLibrary, model: model, onBrowseApps: {
                 appSearchText = ""
+                useLocalIPA = false
                 selectedPage = .install
             })
         case .devices:

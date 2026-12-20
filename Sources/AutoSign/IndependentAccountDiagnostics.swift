@@ -20,7 +20,8 @@ enum IndependentAccountDiagnostics {
             report["deviceAuthenticationAvailable"] = true
             if let credentials = try AppleAccountStore.load() {
                 report["keychainReadable"] = true
-                let session = ALTAppleAPISession(dsid: credentials.dsid, authToken: credentials.authToken, anisetteData: anisette)
+                let session = try DeveloperSessionIdentity.restore(credentials: credentials, anisette: anisette)
+                report["developerTokenCompatibility"] = credentials.developerIdentity != nil
                 let teams = try await AltAppleBridge.teams(account: IndependentProvisioningService.makeAccount(credentials), session: session)
                 report["appleSessionValid"] = !teams.isEmpty
                 report["freeTeamAvailable"] = teams.contains { $0.type == .free }

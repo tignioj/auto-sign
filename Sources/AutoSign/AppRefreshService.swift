@@ -59,7 +59,8 @@ enum AppRefreshService {
                         statusChanged: @escaping @MainActor @Sendable (String) -> Void) async throws -> AppRefreshResult {
         let profileURL = try await SigningService.ensureUsableProfile(
             at: URL(fileURLWithPath: record.profilePath), for: device, forceRefresh: true,
-            bundleIdentifier: record.app.bundleIdentifier, statusChanged: statusChanged)
+            bundleIdentifier: record.app.bundleIdentifier, increasedMemoryLimit: record.increasedMemoryLimit,
+            statusChanged: statusChanged)
         return try await apply(record, profileURL: profileURL, on: device, verification: verification,
                                allowReinstall: allowReinstall, statusChanged: statusChanged)
     }
@@ -72,6 +73,8 @@ enum AppRefreshService {
         let renewed = try await SigningService.readProfile(at: profileURL)
         try validate(record: record, original: original, renewed: renewed, deviceUDID: device.udid)
         let signedRecord = try await signatureMetadata(record, original: original)
+        let increasedMemoryLimit = signedRecord.increasedMemoryLimit == true
+        try renewed.validateMemoryLimit(requested: increasedMemoryLimit)
         let reason = ProfileRefreshCompatibility.reason(record: signedRecord, original: original, renewed: renewed)
         return try await perform(expiration: renewed.expirationDate, incompatibility: reason, verification: verification,
                                  allowReinstall: allowReinstall && !ProfileRefreshPolicy.profileOnly(on: device.udid), profileOnly: {
@@ -102,7 +105,10 @@ enum AppRefreshService {
             let output = try StoreLibrary.directory().appendingPathComponent("Packages/\(record.app.id)/signed.ipa")
             _ = try await SigningService.signAndInstall(ipa: URL(fileURLWithPath: record.ipaPath),
                 profileURL: profileURL, identity: identity, device: device, outputIPA: output,
-                installedBundleIdentifier: record.app.bundleIdentifier, refreshVerification: verification
+                installedBundleIdentifier: record.app.bundleIdentifier, extensionMode: record.refreshExtensionMode,
+                increasedMemoryLimit: increasedMemoryLimit,
+                refreshExtensionIDs: record.extensionMode == nil ? [] : Set(record.extensionBundleIdentifiers ?? []),
+                refreshVerification: verification
             ) { _, message in statusChanged(message) }
         })
     }
@@ -117,9 +123,9 @@ enum AppRefreshService {
                     bundleID: record.app.bundleIdentifier), format: .binary, options: 0)
         }
         if result.extensionBundleIdentifiers == nil {
-            let contents = try await ProcessRunner.checked("/usr/bin/unzip", ["-Z", "-1", record.ipaPath], context: L10n.tr("无法检查原 IPA 的应用扩展。"))
-            result.extensionBundleIdentifiers = contents.output.split(separator: "\n")
-                .filter { $0.contains(".appex/") || $0.contains(".xpc/") }.map(String.init)
+            let metadata = try await AppSourceService.packageMetadata(at: URL(fileURLWithPath: record.ipaPath), inspectExtensions: true)
+            let skipped = record.refreshExtensionMode.skippedPaths(in: metadata.extensions)
+            result.extensionBundleIdentifiers = metadata.extensions.filter { !skipped.contains($0.id) }.map(\.bundleIdentifier)
         }
         return result
     }

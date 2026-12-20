@@ -48,7 +48,7 @@ final class SourceLibraryModel: ObservableObject {
         isRefreshing = true
         defer { isRefreshing = false }
         let url = try AppSourceService.sourceURL(from: input)
-        let catalog = try await service.fetchCatalog(at: url)
+        let catalog = try await service.fetchCatalog(at: url, cached: sources.first { $0.url == url }?.catalog)
         try Task.checkCancellation()
         let source = SavedAppSource(url: url, catalog: catalog, updatedAt: Date())
         var updated = sources
@@ -113,7 +113,7 @@ final class SourceLibraryModel: ObservableObject {
         defer { isRefreshing = false }
         for source in sources {
             do {
-                let catalog = try await service.fetchCatalog(at: source.url)
+                let catalog = try await service.fetchCatalog(at: source.url, cached: source.catalog)
                 try Task.checkCancellation()
                 if let index = sources.firstIndex(where: { $0.id == source.id }) {
                     var updated = sources
@@ -158,7 +158,7 @@ final class SourceLibraryModel: ObservableObject {
         }
         let task = Task<URL, Error> {
             // Refresh again before downloading so a cached catalog never silently supplies an old IPA.
-            let catalog = try await service.fetchCatalog(at: source.url)
+            let catalog = try await service.fetchCatalog(at: source.url, cached: source.catalog)
             try Task.checkCancellation()
             if let index = sources.firstIndex(where: { $0.id == source.id }) {
                 var updated = sources
@@ -174,7 +174,9 @@ final class SourceLibraryModel: ObservableObject {
             downloadMessage = L10n.tr("正在下载 \(app.name) \(latest.displayVersion)…")
             let directory = try BackgroundRefreshManager.applicationSupportURL()
                 .appendingPathComponent("Downloads", isDirectory: true)
-            let url = try await service.download(latest, to: directory)
+            let url = try await service.download(latest, to: directory) { [self] progress in
+                downloadMessage = progress?.description ?? L10n.tr("正在校验 IPA…")
+            }
             downloadMessage = L10n.tr("已下载 \(app.name) \(latest.displayVersion)，可在下方签名并安装。")
             return url
         }
@@ -191,8 +193,12 @@ final class SourceLibraryModel: ObservableObject {
 
     func cancelDownload() { downloadTask?.cancel() }
 
-    func beginDeviceOperation() -> Bool {
-        guard !isBusy else { return false }
+    func canBeginDeviceOperation(requiresIdleCatalog: Bool = true) -> Bool {
+        !isDownloading && !isPerformingDeviceOperation && (!requiresIdleCatalog || !isRefreshing)
+    }
+
+    func beginDeviceOperation(requiresIdleCatalog: Bool = true) -> Bool {
+        guard canBeginDeviceOperation(requiresIdleCatalog: requiresIdleCatalog) else { return false }
         isPerformingDeviceOperation = true
         return true
     }

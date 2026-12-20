@@ -199,3 +199,86 @@ private func sourceTestSession() -> URLSession {
     #expect(url.pathExtension == "ipa")
     #expect(FileManager.default.fileExists(atPath: url.path))
 }
+
+private final class SourceTransferURLProtocol: URLProtocol, @unchecked Sendable {
+    static let chunkSize = 16_384
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        guard let url = request.url else { return }
+        let size = Self.chunkSize
+        let headers = url.path == "/header" ? ["Content-Length": String(2 * size)] : [:]
+        let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: headers)!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(repeating: 65, count: size))
+        // Simulate a slow transfer so an implementation reporting only at completion fails.
+        Thread.sleep(forTimeInterval: 0.5)
+        client?.urlProtocol(self, didLoad: Data(repeating: 66, count: size))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() {}
+}
+
+@Test(arguments: ["header", "catalog", "unknown"])
+@MainActor func sourceDownloadReportsIntermediateBytesAndValidation(sizeFrom: String) async throws {
+    let configuration = URLSessionConfiguration.ephemeral
+    configuration.protocolClasses = [SourceTransferURLProtocol.self]
+    let session = URLSession(configuration: configuration)
+    defer { session.invalidateAndCancel() }
+    let chunk = Int64(SourceTransferURLProtocol.chunkSize)
+    let version = SourceAppVersion(version: "1", buildVersion: nil, date: nil, localizedDescription: nil,
+        downloadURL: URL(string: "https://source.test/\(sizeFrom)")!,
+        size: sizeFrom == "catalog" ? chunk * 2 : nil, minOSVersion: nil, maxOSVersion: nil)
+    var events: [SourceDownloadProgress?] = []
+    // The two chunks deliberately contain an invalid IPA. Validation must run after all transfer updates.
+    await #expect(throws: AppSourceError.self) {
+        _ = try await AppSourceService(session: session).download(version, to: FileManager.default.temporaryDirectory) {
+            events.append($0)
+        }
+    }
+    let samples = events.compactMap { $0 }
+    #expect(samples.first?.receivedBytes == 0)
+    let halfway = try #require(samples.first { $0.receivedBytes == chunk })
+    #expect(halfway.totalBytes == (sizeFrom == "unknown" ? nil : chunk * 2))
+    #expect(halfway.fractionCompleted == (sizeFrom == "unknown" ? nil : 0.5))
+    #expect(halfway.description.contains("50%") == (sizeFrom != "unknown"))
+    #expect(samples.last?.receivedBytes == chunk * 2)
+    #expect(events.count == samples.count + 1)
+    #expect(events.suffix(1).elementsEqual([nil]))
+}
+
+@Test @MainActor func cancellingSourceTransferStopsBeforeValidation() async throws {
+    let configuration = URLSessionConfiguration.ephemeral
+    configuration.protocolClasses = [SourceTransferURLProtocol.self]
+    let session = URLSession(configuration: configuration)
+    defer { session.invalidateAndCancel() }
+    let destination = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: destination) }
+    let version = SourceAppVersion(version: "1", buildVersion: nil, date: nil, localizedDescription: nil,
+        downloadURL: URL(string: "https://source.test/header")!, size: nil, minOSVersion: nil, maxOSVersion: nil)
+    var task: Task<URL, Error>?
+    var sawPartialTransfer = false
+    var startedValidation = false
+    task = Task {
+        try await AppSourceService(session: session).download(version, to: destination) { sample in
+            if let sample, sample.receivedBytes == SourceTransferURLProtocol.chunkSize {
+                sawPartialTransfer = true
+                task?.cancel()
+            } else if sample == nil {
+                startedValidation = true
+            }
+        }
+    }
+    let transfer = try #require(task)
+    switch await transfer.result {
+    case .success: Issue.record("The cancelled download returned a file")
+    case .failure(let error):
+        #expect(error is CancellationError || (error as? URLError)?.code == .cancelled)
+    }
+    #expect(sawPartialTransfer)
+    #expect(!startedValidation)
+    #expect(!FileManager.default.fileExists(atPath: destination.path))
+}
