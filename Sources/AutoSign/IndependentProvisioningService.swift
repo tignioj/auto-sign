@@ -10,10 +10,8 @@ enum IndependentProvisioningService {
                         requireExtendedExpiry: Bool,
                         increasedMemoryLimit: Bool = false,
                         minimumExpiration: Date? = nil,
-                        preferences: UserDefaults = .standard,
+                        credentials: AppleAccountCredentials,
                         statusChanged: @escaping @MainActor @Sendable (String) -> Void) async throws -> URL {
-        guard let owner = try IndependentAccountModel.account(forTeamID: original.teamIdentifier, preferences: preferences),
-              let credentials = try AppleAccountStore.load(email: owner.email) else { throw IndependentAccountError.signInRequired }
         if let provider = credentials.authenticationProvider, provider != LocalAnisetteProvider.providerID {
             throw IndependentAccountError.providerChanged
         }
@@ -47,7 +45,7 @@ enum IndependentProvisioningService {
         guard let team = teams.first(where: { $0.identifier == original.teamIdentifier }) else {
             throw IndependentAccountError.teamMismatch
         }
-        statusChanged(L10n.tr("正在通过独立账号 \(owner.email) 为 \(bundleID) 签发描述文件…"))
+        statusChanged(L10n.tr("正在通过 AutoSign 独立账号为 \(bundleID) 签发描述文件…"))
         let api = ALTAppleAPI.shared
         let type: ALTDeviceType = device.kind == .iPad ? .ipad : .iphone
         let registered: [ALTDevice] = try await AltAppleBridge.value {
@@ -165,10 +163,7 @@ enum IndependentProvisioningService {
         return account
     }
 
-    static func seedProfile(preferences: UserDefaults = .standard) throws -> ProvisioningProfile {
-        guard let team = try IndependentAccountModel.selectedTeam(preferences: preferences) else {
-            throw IndependentAccountError.signInRequired
-        }
+    static func seedProfile(for team: IndependentTeam) -> ProvisioningProfile {
         return ProvisioningProfile(name: L10n.tr("AutoSign 独立账号"), uuid: "native-seed", expirationDate: .distantPast,
             applicationIdentifier: team.id + ".*", teamIdentifier: team.id, provisionedDevices: [],
             provisionsAllDevices: false, entitlements: [:], timeToLiveDays: team.isFree ? 7 : nil)

@@ -3,6 +3,12 @@ import Foundation
 import CryptoKit
 
 enum SigningService {
+    enum AccountSelection: Sendable {
+        case originalTeam
+        case independent(accountID: String)
+        case xcode
+    }
+
     static func identities() async throws -> [SigningIdentity] {
         let result = try await ProcessRunner.checked(
             "/usr/bin/security", ["find-identity", "-v", "-p", "codesigning"],
@@ -88,35 +94,55 @@ enum SigningService {
             refreshMessage = L10n.tr("正在请求 Apple 重新签发描述文件…")
         }
         await statusChanged(refreshMessage)
+        let credentials = try await provisioningCredentials(forTeamID: profile.teamIdentifier)
         return try await generateProfile(for: device, bundleIdentifier: bundleID, seed: profile,
-                                        requireExtendedExpiry: forceRefresh,
+                                        requireExtendedExpiry: forceRefresh, credentials: credentials,
                                         increasedMemoryLimit: needsMemoryLimit,
                                         statusChanged: statusChanged)
     }
 
+    @MainActor
     static func requestProfile(for device: AppleDevice, bundleIdentifier bundleID: String,
                                seed profile: ProvisioningProfile,
-                               preferXcode: Bool = false,
+                               selection: AccountSelection, preferences: UserDefaults,
                                increasedMemoryLimit: Bool = false,
                                statusChanged: @escaping @MainActor @Sendable (String) -> Void) async throws -> URL {
         let operationLock = try SigningOperationLock()
         defer { withExtendedLifetime(operationLock) {} }
+        let credentials = try provisioningCredentials(forTeamID: profile.teamIdentifier, selection: selection, preferences: preferences)
         return try await generateProfile(for: device, bundleIdentifier: bundleID, seed: profile,
-                                         preferXcode: preferXcode, increasedMemoryLimit: increasedMemoryLimit,
+                                         credentials: credentials, increasedMemoryLimit: increasedMemoryLimit,
                                          statusChanged: statusChanged)
     }
 
     @MainActor
-    static func provisioningAccount(forTeamID teamID: String, preferXcode: Bool = false,
+    static func provisioningAccount(forTeamID teamID: String, selection: AccountSelection = .originalTeam,
                                     preferences: UserDefaults = .standard) throws -> IndependentAccountSummary? {
-        if preferXcode { return nil }
-        return try IndependentAccountModel.account(forTeamID: teamID, preferences: preferences)
+        switch selection {
+        case .xcode: return nil
+        case .originalTeam: return try IndependentAccountModel.account(forTeamID: teamID, preferences: preferences)
+        case .independent(let accountID):
+            guard let owner = try IndependentAccountModel.savedAccounts(preferences: preferences).first(where: { $0.id == accountID }) else {
+                throw IndependentAccountError.signInRequired
+            }
+            guard owner.teams.contains(where: { $0.id == teamID }) else { throw IndependentAccountError.teamMismatch }
+            return owner
+        }
+    }
+
+    @MainActor
+    static func provisioningCredentials(forTeamID teamID: String, selection: AccountSelection = .originalTeam,
+                                        preferences: UserDefaults = .standard,
+                                        load: (String) throws -> AppleAccountCredentials? = { try AppleAccountStore.load(email: $0) }) throws -> AppleAccountCredentials? {
+        guard let owner = try provisioningAccount(forTeamID: teamID, selection: selection, preferences: preferences) else { return nil }
+        guard let credentials = try load(owner.id) else { throw IndependentAccountError.signInRequired }
+        return credentials
     }
 
     private static func generateProfile(for device: AppleDevice, bundleIdentifier bundleID: String,
                                         seed profile: ProvisioningProfile,
                                         requireExtendedExpiry: Bool = false,
-                                        preferXcode: Bool = false,
+                                        credentials: AppleAccountCredentials?,
                                         increasedMemoryLimit: Bool = false,
                                         minimumExpiration: Date? = nil,
                                         statusChanged: @escaping @MainActor @Sendable (String) -> Void) async throws -> URL {
@@ -126,10 +152,10 @@ enum SigningService {
         if increasedMemoryLimit {
             await statusChanged(L10n.tr("正在为 \(bundleID) 申请提高内存上限…"))
         }
-        if try await provisioningAccount(forTeamID: profile.teamIdentifier, preferXcode: preferXcode) != nil {
+        if let credentials {
             return try await IndependentProvisioningService.profile(for: device, bundleID: bundleID,
                 original: profile, requireExtendedExpiry: requireExtendedExpiry, increasedMemoryLimit: increasedMemoryLimit,
-                minimumExpiration: minimumExpiration, statusChanged: statusChanged)
+                minimumExpiration: minimumExpiration, credentials: credentials, statusChanged: statusChanged)
         }
         // Check before isolating any cached profiles, then again at each actual
         // invocation in case the screen locked while preparing or retrying.
@@ -235,7 +261,7 @@ enum SigningService {
         sourceURL: String? = nil,
         extensionMode: ExtensionSigningMode = .mainOnly,
         increasedMemoryLimit: Bool = false,
-        preferXcode: Bool = false,
+        accountSelection: AccountSelection = .originalTeam,
         refreshExtensionIDs: Set<String> = [],
         refreshVerification: RefreshVerificationOptions? = nil,
         stageChanged: @escaping @MainActor @Sendable (InstallStage, String) -> Void
@@ -307,9 +333,11 @@ enum SigningService {
             if refreshVerification != nil, !refreshExtensionIDs.contains(bundleID) {
                 throw AutoSignError.incompatibleProfile(L10n.tr("扩展 \(bundleID) 需要独立描述文件，请确认扩展选项后重新安装。"))
             }
+            // Use the same account as the main app, even when multiple accounts share the team.
+            let credentials = try await provisioningCredentials(forTeamID: profile.teamIdentifier, selection: accountSelection)
             // signAndInstall already holds SigningOperationLock.
             let url = try await generateProfile(for: device, bundleIdentifier: bundleID, seed: profile,
-                preferXcode: preferXcode, minimumExpiration: profile.expirationDate) { message in
+                credentials: credentials, minimumExpiration: profile.expirationDate) { message in
                 stageChanged(.preparing, message)
             }
             return (url, try await readProfile(at: url))

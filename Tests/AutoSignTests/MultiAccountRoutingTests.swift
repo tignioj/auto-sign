@@ -89,7 +89,8 @@ private func routingRecord(device: String = "tablet") -> StoreRecord {
     oldProfile.signingCertificateHashes = ["OLD-CERTIFICATE"]
     let selections: [Result<StoreInstallService.NewInstallSelection, Error>] = [
         .success(.xcode("NEWTEAM456")),
-        .success(.independent(XcodeSigningTeam(id: "NATIVETEA1", name: "Native account", isFree: true).seedProfile)),
+        .success(.independent(accountID: "native@example.test",
+            seed: XcodeSigningTeam(id: "NATIVETEA1", name: "Native account", isFree: true).seedProfile)),
         .failure(AutoSignError.command("New account metadata is unavailable"))
     ]
     for selection in selections {
@@ -153,7 +154,7 @@ private func routingRecord(device: String = "tablet") -> StoreRecord {
     var native = XcodeSigningTeam(id: "NATIVETEA1", name: "Native account", isFree: true).seedProfile
     native.signingCertificateHashes = ["NATIVE-CERTIFICATE"]
     let profile = try await StoreInstallService.seedProfile(existing: nil, records: [routingRecord()], device: routingDevice,
-        selection: .success(.independent(native)), readProfile: { _ in
+        selection: .success(.independent(accountID: "native@example.test", seed: native)), readProfile: { _ in
             Issue.record("Native selection must not use another team's cached profile")
             return native
         }, xcodeTeams: {
@@ -212,7 +213,7 @@ private func routingRecord(device: String = "tablet") -> StoreRecord {
     #expect(try SigningService.provisioningAccount(forTeamID: "OLDTEAM123", preferences: preferences)?.id == old.id)
     #expect(try SigningService.provisioningAccount(forTeamID: "NEWTEAM456", preferences: preferences)?.id == new.id)
     #expect(try SigningService.provisioningAccount(forTeamID: "UNKNOWN123", preferences: preferences) == nil)
-    #expect(try SigningService.provisioningAccount(forTeamID: "OLDTEAM123", preferXcode: true,
+    #expect(try SigningService.provisioningAccount(forTeamID: "OLDTEAM123", selection: .xcode,
                                                   preferences: preferences) == nil)
 
     configuration.selectedAccountID = ""
@@ -231,6 +232,6 @@ private func routingRecord(device: String = "tablet") -> StoreRecord {
     #expect(throws: IndependentAccountError.self) {
         try SigningService.provisioningAccount(forTeamID: "OLDTEAM123", preferences: preferences)
     }
-    #expect(try SigningService.provisioningAccount(forTeamID: "OLDTEAM123", preferXcode: true,
+    #expect(try SigningService.provisioningAccount(forTeamID: "OLDTEAM123", selection: .xcode,
                                                   preferences: preferences) == nil)
 }

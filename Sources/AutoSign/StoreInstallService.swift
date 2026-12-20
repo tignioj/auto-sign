@@ -10,21 +10,23 @@ struct IPAInstallOptions: Sendable {
 @MainActor
 enum StoreInstallService {
     enum NewInstallSelection {
-        case independent(ProvisioningProfile)
+        case independent(accountID: String, seed: ProvisioningProfile)
         case xcode(String)
         case profile(URL?)
 
-        var prefersXcode: Bool {
+        var provisioningAccount: SigningService.AccountSelection {
             switch self {
-            case .independent: false
-            case .xcode, .profile: true
+            case .independent(let accountID, _): .independent(accountID: accountID)
+            case .xcode, .profile: .xcode
             }
         }
     }
 
     static func newInstallSelection(preferences: UserDefaults) throws -> NewInstallSelection {
-        if try IndependentAccountModel.selectedAccount(preferences: preferences) != nil {
-            return .independent(try IndependentProvisioningService.seedProfile(preferences: preferences))
+        let configuration = try IndependentAccountModel.loadConfiguration(preferences: preferences)
+        if let owner = configuration.selectedAccount {
+            guard let team = configuration.selectedTeam else { throw IndependentAccountError.signInRequired }
+            return .independent(accountID: owner.id, seed: IndependentProvisioningService.seedProfile(for: team))
         }
         if let team = preferences.string(forKey: XcodeSigningTeams.selectedTeamKey), !team.isEmpty {
             return .xcode(team)
@@ -42,7 +44,7 @@ enum StoreInstallService {
                             bestInstalledProfile: (AppleDevice) async -> URL? = { await SigningService.bestInstalledProfileURL(for: $0) }) async throws -> ProvisioningProfile {
         if let existing { return try await readProfile(URL(fileURLWithPath: existing.profilePath)) }
         switch try selection.get() {
-        case .independent(let seed): return seed
+        case .independent(_, let seed): return seed
         case .xcode(let id):
             guard let team = try await xcodeTeams().first(where: { $0.id == id }) else {
                 throw AutoSignError.command(L10n.tr("所选 Xcode 团队 \(id) 已不可用，请在签名设置刷新并重新选择；不会改用其他账号。"))
@@ -129,9 +131,9 @@ enum StoreInstallService {
         }
         let targetID = existing?.app.bundleIdentifier ?? newBundleIdentifier(sourceID: bundleIdentifier, seed: seed)
         let increasedMemoryLimit = override ?? existing?.increasedMemoryLimit ?? (existing != nil && seed.allowsIncreasedMemoryLimit)
-        let preferXcode = try existing == nil && selection.get().prefersXcode
+        let account = try existing == nil ? selection.get().provisioningAccount : .originalTeam
         let renewedURL = try await SigningService.requestProfile(for: device, bundleIdentifier: targetID, seed: seed,
-            preferXcode: preferXcode, increasedMemoryLimit: increasedMemoryLimit, statusChanged: statusChanged)
+            selection: account, preferences: preferences, increasedMemoryLimit: increasedMemoryLimit, statusChanged: statusChanged)
         let renewed = try await SigningService.readProfile(at: renewedURL)
         guard renewed.teamIdentifier == seed.teamIdentifier else {
             throw AutoSignError.invalidProfile(L10n.tr("新描述文件的签名团队与原应用不一致，已停止覆盖安装。"))
@@ -146,7 +148,7 @@ enum StoreInstallService {
         _ = try await SigningService.signAndInstall(ipa: ipa, profileURL: renewedURL, identity: identity,
             device: device, outputIPA: signed, expectedBundleIdentifier: bundleIdentifier,
             installedBundleIdentifier: targetID, sourceURL: sourceURL, extensionMode: extensionMode,
-            increasedMemoryLimit: increasedMemoryLimit, preferXcode: preferXcode
+            increasedMemoryLimit: increasedMemoryLimit, accountSelection: account
         ) { _, message in statusChanged(message) }
         return renewed.expirationDate
     }

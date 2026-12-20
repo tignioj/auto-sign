@@ -29,11 +29,19 @@ import Testing
     try IndependentAccountModel.saveConfiguration(configuration, preferences: preferences)
     let model = IndependentAccountModel(preferences: preferences)
 
+    func checkSelection(account: String, team: String) throws {
+        guard case let .independent(accountID, seed) = try StoreInstallService.newInstallSelection(preferences: preferences) else {
+            Issue.record("Expected an independent account")
+            return
+        }
+        #expect(accountID == account)
+        #expect(seed.teamIdentifier == team)
+    }
     #expect(model.summary?.email == "second@example.test")
-    #expect(try IndependentProvisioningService.seedProfile(preferences: preferences).teamIdentifier == "TEAM-C")
+    try checkSelection(account: "second@example.test", team: "TEAM-C")
     model.selectAccount("FIRST@EXAMPLE.TEST")
     #expect(model.selectedTeamID == "TEAM-B")
-    #expect(try IndependentProvisioningService.seedProfile(preferences: preferences).teamIdentifier == "TEAM-B")
+    try checkSelection(account: "first@example.test", team: "TEAM-B")
     model.useXcode()
     #expect(model.summary == nil)
     #expect(model.accounts.count == 2)
@@ -41,7 +49,7 @@ import Testing
     #expect(try IndependentAccountModel.account(forTeamID: "TEAM-A", preferences: preferences)?.email == "first@example.test")
     #expect(try IndependentAccountModel.account(forTeamID: "TEAM-C", preferences: preferences)?.email == "second@example.test")
     #expect(try IndependentAccountModel.account(forTeamID: "UNKNOWN", preferences: preferences) == nil)
-    #expect(throws: IndependentAccountError.self) { try IndependentProvisioningService.seedProfile(preferences: preferences) }
+    #expect(try IndependentAccountModel.selectedTeam(preferences: preferences) == nil)
 
     let reloaded = IndependentAccountModel(preferences: preferences)
     #expect(reloaded.summary == nil)
@@ -73,6 +81,55 @@ import Testing
     #expect(configuration.account(forTeamID: "SHARED")?.email == "second@example.test")
     configuration.selectedAccountID = ""
     #expect(configuration.account(forTeamID: "SHARED")?.email == "first@example.test")
+}
+
+@Test @MainActor func inFlightInstallKeepsItsAccountWhenASecondAccountSharesTheTeam() throws {
+    let preferences = multiAccountPreferences()
+    defer { preferences.removePersistentDomain(forName: preferencesSuite(preferences)) }
+    let team = "SHARED1234"
+    let first = accountSummary("first@example.test", teams: [team])
+    let second = accountSummary("second@example.test", teams: [team])
+    var configuration = IndependentAccountsConfiguration()
+    configuration.upsert(first)
+    try IndependentAccountModel.saveConfiguration(configuration, preferences: preferences)
+    let selection = try StoreInstallService.newInstallSelection(preferences: preferences).provisioningAccount
+
+    configuration.upsert(second)
+    try IndependentAccountModel.saveConfiguration(configuration, preferences: preferences)
+    var requested: [String] = []
+    let credentials = try SigningService.provisioningCredentials(forTeamID: team, selection: selection, preferences: preferences) { email in
+        requested.append(email)
+        return accountCredentials(email)
+    }
+    #expect(requested == [first.id])
+    #expect(credentials?.email == first.email)
+    #expect(try SigningService.provisioningAccount(forTeamID: team, preferences: preferences)?.id == second.id)
+    #expect(try SigningService.provisioningAccount(forTeamID: team, selection: .xcode, preferences: preferences) == nil)
+
+    requested.removeAll()
+    #expect(throws: IndependentAccountError.self) {
+        try SigningService.provisioningCredentials(forTeamID: team, selection: selection, preferences: preferences) { email in
+            requested.append(email)
+            return nil
+        }
+    }
+    #expect(requested == [first.id])
+
+    // Neither changed membership nor sign-out can redirect an accepted task to the other account.
+    configuration.upsert(accountSummary(first.email, teams: ["OTHER12345"]), selectForNewInstall: false)
+    try IndependentAccountModel.saveConfiguration(configuration, preferences: preferences)
+    func expectUnavailable() {
+        #expect(throws: IndependentAccountError.self) {
+            try SigningService.provisioningCredentials(forTeamID: team, selection: selection, preferences: preferences) { _ in
+                Issue.record("An unavailable signing account must fail before reading a credential")
+                return nil
+            }
+        }
+    }
+    expectUnavailable()
+    configuration.remove(first.id)
+    try IndependentAccountModel.saveConfiguration(configuration, preferences: preferences)
+    expectUnavailable()
 }
 
 @Test func managingSavedAccountsDoesNotChangeTheNewInstallationChoice() throws {
